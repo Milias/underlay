@@ -3,6 +3,7 @@
 #![allow(non_camel_case_types)]
 
 use std::ffi::{CStr, c_char, c_int, c_void};
+use underlay_proto::EdidBase;
 
 pub const VIRGLRENDERER_THREAD_SYNC: u32 = 1 << 1;
 pub const VIRGLRENDERER_VENUS: u32 = 1 << 6;
@@ -80,7 +81,7 @@ pub struct krun_display_blob {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct krun_display_mode {
     pub enabled: u32,
     pub width: u32,
@@ -88,7 +89,8 @@ pub struct krun_display_mode {
     pub refresh_rate: u32,
     pub width_mm: u16,
     pub height_mm: u16,
-    pub reserved: u32,
+    pub has_identity: u32,
+    pub identity: EdidBase,
 }
 
 #[repr(C)]
@@ -189,6 +191,7 @@ unsafe extern "C" {
     pub fn krun_add_display(ctx: u32, width: u32, height: u32) -> i32;
     pub fn krun_display_set_refresh_rate(ctx: u32, display: u32, hz: u32) -> i32;
     pub fn krun_display_set_physical_size(ctx: u32, display: u32, width_mm: u16, height_mm: u16) -> i32;
+    pub fn krun_display_set_identity(ctx: u32, display: u32, base_block: *const u8, size: usize) -> i32;
     pub fn krun_set_display_backend(ctx: u32, backend: *const c_void, size: usize) -> i32;
     pub fn krun_add_input_device(
         ctx: u32,

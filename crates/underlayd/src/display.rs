@@ -29,8 +29,8 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::ptr::NonNull;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use underlay_proto::DisplayState;
 use underlay_proto::display::{CURSOR_MAX, RING};
+use underlay_proto::{DisplayState, EDID_BASE_LEN};
 
 const REPLUG_GAP: Duration = Duration::from_millis(300);
 
@@ -48,8 +48,8 @@ impl Port {
     }
 
     fn change(&mut self, next: DisplayState, now: Instant) {
-        let resized = (self.mode.width, self.mode.height) != (next.width, next.height);
-        if next.enabled && (self.pending.is_some() || (self.mode.enabled && resized)) {
+        let replaced = (self.mode.width, self.mode.height, self.mode.edid) != (next.width, next.height, next.edid);
+        if next.enabled && (self.pending.is_some() || (self.mode.enabled && replaced)) {
             let when = self.pending.map_or(now + REPLUG_GAP, |(when, _)| when);
             self.pending = Some((when, next));
             self.mode.enabled = false;
@@ -92,9 +92,9 @@ impl Displays {
 
     /// Applies the app's changes and wakes libkrun to pass them on.
     ///
-    /// A connected display whose size changes is a different monitor on the
-    /// same port, or a new mode chosen on the Mac. The guest sees that as an
-    /// unplug and a replug: compositors pick a mode when a display connects,
+    /// A connected display whose size or monitor changes is a different
+    /// monitor on the same port, or a new mode chosen on the Mac. The guest
+    /// sees that as an unplug and a replug: compositors pick a mode when a display connects,
     /// and keep the old one, which may no longer exist, when only the mode
     /// list changes.
     pub fn update(&'static self, changes: &[DisplayState]) {
@@ -156,7 +156,8 @@ impl Displays {
             refresh_rate: s.refresh_hz,
             width_mm: s.width_mm,
             height_mm: s.height_mm,
-            reserved: 0,
+            has_identity: s.edid.is_some() as u32,
+            identity: s.edid.unwrap_or([0; EDID_BASE_LEN]),
         })
     }
 }
