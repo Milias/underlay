@@ -499,7 +499,7 @@ final class App: NSObject, NSApplicationDelegate {
     func takePointer() {
         // Not while the settings show: the pointer is macOS's then, whatever
         // else (a change of screens, the menu bar coming back) asks.
-        guard !options.windowed, !away, !capture.on,
+        guard Config.linuxTakesPointer, !options.windowed, !away, !capture.on,
               let w = (NSApp.keyWindow as? ScreenWindow) ?? windows.values.first, let screen = w.screen else { return }
         capture.begin(park: globalPoint(parkingPlace(on: screen)))
         windows.values.forEach { $0.view.overlay.show(true); $0.view.refreshCursor() }

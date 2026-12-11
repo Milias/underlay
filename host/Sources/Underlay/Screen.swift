@@ -106,8 +106,22 @@ final class ScreenView: NSView {
             if NSCursor.current != blank { blank.set() }
             capture.moved(e, scale: Double(window?.backingScaleFactor ?? 2))
         } else {
-            input.move(to: convert(e.locationInWindow, from: nil), in: bounds)
+            // A drag's events come to the window it began in, wherever the mouse is.
+            (ScreenView.under(NSEvent.mouseLocation) ?? self).follow(NSEvent.mouseLocation)
         }
+    }
+
+    /// The guest's screen at a point of the Mac's, if its display shows it.
+    private static func under(_ point: NSPoint) -> ScreenView? {
+        NSApp.windows.lazy.compactMap { $0 as? ScreenWindow }
+            .first { $0.isVisible && $0.isOnActiveSpace && $0.frame.contains(point) }?.view
+    }
+
+    /// The guest's pointer to where the Mac's cursor is, wearing the guest's cursor.
+    private func follow(_ point: NSPoint) {
+        guard let window else { return }
+        input.move(to: convert(window.convertPoint(fromScreen: point), from: nil), in: bounds)
+        if NSCursor.current != shownCursor { shownCursor.set() }
     }
 
     private func button(_ e: NSEvent, down: Bool) {

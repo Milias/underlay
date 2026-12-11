@@ -91,6 +91,12 @@ enum Config {
         set { d.set(newValue, forKey: "forwardPorts") }
     }
 
+    /// Linux takes the pointer while it is in front, for its own touchpad
+    /// gestures. Off unless switched on: the guest follows the Mac's cursor
+    /// over its displays, as fast and as far as macOS moves it, and the
+    /// cursor goes on to a display that shows macOS.
+    static var linuxTakesPointer: Bool { flag("linuxTakesPointer", default: false) }
+
     /// Linux may have the Mac open a web address or show a shared file in
     /// the Finder (`mac-open` there; underlayd, hostopen.rs). Likewise.
     static var openOnMac: Bool {
