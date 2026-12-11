@@ -2,7 +2,7 @@
 import Foundation
 
 enum Proto {
-    static let version: UInt32 = 8
+    static let version: UInt32 = 10
     /// underlayd's exit status when the guest reset itself (underlay-proto).
     static let resetExitCode: Int32 = 100
     static let diskInUseExitCode: Int32 = 101
@@ -10,7 +10,7 @@ enum Proto {
     static let absMax: Int32 = 32767
 
     enum Kind: UInt16 {
-        case hello = 1, input = 2, shown = 3, stop = 4, displays = 5, wake = 6, notch = 7, power = 8, clip = 9, prefs = 10, account = 11, sleep = 12, suspended = 13, stats = 14, bridge = 15
+        case hello = 1, input = 2, shown = 3, stop = 4, displays = 5, wake = 6, notch = 7, power = 8, clip = 9, prefs = 10, account = 11, sleep = 12, suspended = 13, stats = 14, bridge = 15, placements = 16
     }
 
     // Display channel message ids and the surfaces per scanout.
@@ -155,6 +155,24 @@ enum Proto {
         return frame(.notch, p)
     }
 
+    /// Where one scanout's screen is in the Mac's arrangement: its top left
+    /// corner in the scanout's pixels, relative to the main display's.
+    struct Placement: Equatable {
+        var scanout: UInt32
+        var x: Int32
+        var y: Int32
+    }
+
+    static func placements(_ list: [Placement]) -> Data {
+        var p = Data()
+        for placement in list {
+            p.append(le: placement.scanout)
+            p.append(le: placement.x)
+            p.append(le: placement.y)
+        }
+        return frame(.placements, p)
+    }
+
     struct DisplayState {
         var scanout: UInt32
         var enabled: Bool
@@ -163,6 +181,7 @@ enum Proto {
         var refreshHz: UInt32
         var widthMM: UInt16
         var heightMM: UInt16
+        var edid: Data?
     }
 
     static func displays(_ states: [DisplayState]) -> Data {
@@ -171,6 +190,7 @@ enum Proto {
             for v in [d.scanout, d.enabled ? 1 : 0, d.width, d.height, d.refreshHz] { p.append(le: v) }
             p.append(le: d.widthMM)
             p.append(le: d.heightMM)
+            p.append(d.edid ?? Data(count: Edid.baseLength))
         }
         return frame(.displays, p)
     }

@@ -122,7 +122,9 @@ the filesystem at the next boot.
 
 Each Mac display becomes a virtio-gpu scanout. The app opens one
 full-screen window per display and passes a `--display` argument for each
-to `underlayd`.
+to `underlayd`. Scanout 0 is the built-in panel and scanouts 1 to 4 are
+the external displays, the most an Apple silicon Mac drives. See
+[Several displays](#several-displays).
 
 ### Rendering
 
@@ -174,6 +176,44 @@ Each entry is a scanout number followed by x, y, width and height in
 pixels. Scanout *n* is the output the guest names `Virtual-(n+1)`. The
 property emits `PropertiesChanged` when a display changes, and a display
 without a notch is omitted.
+
+### Several displays
+
+An external display keeps its scanout for as long as the app runs, by
+its UUID. The displays there are at launch take scanouts 1 to 4 in the
+order the Mac arranges them, top to bottom and then left to right, so
+that the guest's output names follow the layout. A display that arrives
+later takes the lowest scanout that is free. A scanout whose display is
+away is reported to the guest as disconnected.
+
+**Monitor identity.** The guest's EDID names the real monitor. The app
+reads the EDIDs of the Mac's monitors from the IORegistry and matches each
+to its screen by the manufacturer, product and serial number in bytes 8 to
+15. `--display` carries the screen's size and the EDID's 128-byte base
+block as `WIDTHxHEIGHT@HZ,mm=WIDTHxHEIGHT,edid=HEX`, and a display's
+state in the control protocol carries them for a monitor that arrives
+later. libkrun copies the manufacturer, product, serial number,
+manufacture date, name and serial string from the block, and generates
+every timing from the mode the app presents: a monitor's own preferred
+mode is not the one the guest is given. The built-in panel has no EDID and
+keeps the generated identity.
+
+**Arrangement.** Each connected scanout's top left corner in the Mac's
+arrangement, in the scanout's own pixels, is sent to the agent, which
+publishes it on the system bus beside the notches:
+
+```sh
+busctl get-property org.underlay.Host /org/underlay/Host org.underlay.Host1 Placements
+# a(uii) 2 0 0 0 1 3840 0
+```
+
+Each entry is a scanout number followed by x and y, negative for a screen
+left of or above the main display. A scanout without a screen is omitted.
+In sway, the agent moves every Virtual output that is not where the
+arrangement puts it, to its placement divided by the output's scale and
+shifted so that the leftmost and topmost outputs are at 0. It does so
+every two seconds, so a configuration reload does not undo it. Other
+desktops can follow the property.
 
 ### Frame statistics
 

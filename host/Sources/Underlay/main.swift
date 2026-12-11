@@ -82,6 +82,10 @@ final class App: NSObject, NSApplicationDelegate {
     var windows: [Int: ScreenWindow] = [:]
     var pacers: [Int: Pacer] = [:]
     var modes: [Int: ScreenMode] = [:]
+    let slots = Slots()
+    var edidWatch: Edid.Watch?
+    /// Where the Mac's arrangement puts each screen, as the guest was told.
+    var placements: [Proto.Placement] = []
     var vm: Process?
     var network: Process?
     var stopping = false
@@ -204,6 +208,8 @@ final class App: NSObject, NSApplicationDelegate {
         if options.background { NSApp.hide(nil) }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in self?.syncScreens() }
+        // A monitor's EDID can reach the registry after its screen reaches AppKit.
+        edidWatch = Edid.watch { [weak self] in self?.syncScreens() }
 
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             self?.chord(e) == true ? nil : e
@@ -295,6 +301,7 @@ final class App: NSObject, NSApplicationDelegate {
         // underlayd's exit, not the socket closing, ends or restarts a boot.
         control.serve(onOpen: { [weak self] in
             self?.sendNotches()
+            if let self { sendPlacements(slots.current()) }
             self?.power.resend()
             self?.prefs.resend()
             if let a = self?.firstAccount { self?.control.send(Proto.account(a)) }
@@ -311,13 +318,14 @@ final class App: NSObject, NSApplicationDelegate {
         DiskLock.shared.show = { [weak self] in self?.showSettings(tab: 0) }
         _ = Media.shared
 
-        let screens = Screens.current()
+        let screens = slots.current()
+        let edids = Edid.connected()
         var args: [String] = []
         for slot in 0..<Screens.count {
             let fallback = slot == Screens.builtIn ? Screens.builtInFallback : Screens.externalFallback
-            let mode = screens[slot].map(Screens.mode) ?? fallback
+            let mode = screens[slot].map { Screens.mode($0, edids: edids) } ?? fallback
             modes[slot] = mode
-            args += ["--display", mode.arg + (screens[slot] == nil ? ",off" : "")]
+            args += ["--display", mode.displayArgument + (screens[slot] == nil ? ",off" : "")]
         }
         if let t = trackpadSize { args += ["--touchpad", "\(t.width)x\(t.height)"] }
         let vmArgs = args + ["--control", control.path, "--display-service", display.name]
@@ -382,7 +390,7 @@ final class App: NSObject, NSApplicationDelegate {
     /// Tells the guest, through its agent, which part of each scanout the
     /// notch hides. A window (development) shows no notch.
     func sendNotches() {
-        let screens = Screens.current()
+        let screens = slots.current()
         for slot in 0..<Screens.count {
             let n = options.windowed ? nil : screens[slot].flatMap(Screens.notch)
             control.send(Proto.notch(scanout: UInt32(slot), x: UInt32(n?.x ?? 0), y: 0,
@@ -391,15 +399,27 @@ final class App: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Tells the guest, through its agent, where the Mac's arrangement puts
+    /// each present screen.
+    func sendPlacements(_ screens: [Int: NSScreen]) {
+        placements = arrangement(of: screens)
+        control.send(Proto.placements(placements))
+    }
+
+    func arrangement(of screens: [Int: NSScreen]) -> [Proto.Placement] {
+        screens.sorted { $0.key < $1.key }.map { Screens.placement($0.value, scanout: $0.key) }
+    }
+
     /// Gives every present screen a window and tells the guest which
     /// scanouts have a display, at what mode.
     func syncScreens(initial: Bool = false) {
-        let screens = Screens.current()
+        let screens = slots.current()
+        let edids = Edid.connected()
         var changes: [Proto.DisplayState] = []
         for slot in 0..<Screens.count {
             let screen = screens[slot]
             if let screen {
-                let mode = Screens.mode(screen)
+                let mode = Screens.mode(screen, edids: edids)
                 if let w = windows[slot], w.screen != screen {
                     close(slot)
                 }
@@ -423,6 +443,9 @@ final class App: NSObject, NSApplicationDelegate {
         if !changes.isEmpty {
             control.send(Proto.displays(changes))
             sendNotches()
+        }
+        if arrangement(of: screens) != placements {
+            sendPlacements(screens)
         }
         guard !away else {
             // Screens that came while the settings show wait with the rest.
@@ -517,7 +540,8 @@ final class App: NSObject, NSApplicationDelegate {
 
     func state(_ slot: Int, _ m: ScreenMode, on: Bool) -> Proto.DisplayState {
         Proto.DisplayState(scanout: UInt32(slot), enabled: on, width: UInt32(m.width), height: UInt32(m.height),
-                           refreshHz: UInt32(m.hz), widthMM: UInt16(m.widthMM), heightMM: UInt16(m.heightMM))
+                           refreshHz: UInt32(m.hz), widthMM: UInt16(m.widthMM), heightMM: UInt16(m.heightMM),
+                           edid: m.edid)
     }
 
     /// Every input report to the guest goes through here, so the frame trace
