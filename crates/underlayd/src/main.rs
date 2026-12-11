@@ -22,6 +22,7 @@ use clap::Parser;
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use underlay_proto::{EDID_BASE_LEN, EdidBase};
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum Pace {
@@ -49,8 +50,11 @@ struct Args {
     /// Guest memory in MiB.
     #[arg(long, default_value_t = 8192)]
     memory: u32,
-    /// Displays, as WIDTHxHEIGHT[@HZ][,off], one scanout each in order. The
-    /// app turns them on and off as screens come and go; ",off" starts one
+    /// Displays, as WIDTHxHEIGHT[@HZ][,mm=WIDTHxHEIGHT][,edid=HEX][,off], one
+    /// scanout each in order. ",mm" gives the screen's size in millimeters
+    /// and ",edid" the 128 bytes of the monitor's EDID in hex, whose
+    /// identity the guest is shown in place of a generic one. The app turns
+    /// them on and off as screens come and go; ",off" starts one
     /// disconnected.
     #[arg(long = "display", default_value = "2560x1440@120")]
     displays: Vec<DisplayMode>,
@@ -133,27 +137,55 @@ struct DisplayMode {
     width: u32,
     height: u32,
     hz: u32,
+    width_mm: u16,
+    height_mm: u16,
+    edid: Option<EdidBase>,
     on: bool,
 }
 
 impl std::str::FromStr for DisplayMode {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, String> {
-        let bad = || format!("{s:?} is not WIDTHxHEIGHT[@HZ][,off]");
-        let (mode, on) = match s.strip_suffix(",off") {
-            Some(m) => (m, false),
-            None => (s, true),
-        };
+        let bad = || format!("{s:?} is not WIDTHxHEIGHT[@HZ][,mm=WIDTHxHEIGHT][,edid=HEX][,off]");
+        let mut parts = s.split(',');
+        let mode = parts.next().unwrap_or_default();
         let (size, hz) = mode.split_once('@').unwrap_or((mode, "60"));
         let (w, h) = size.split_once('x').ok_or_else(bad)?;
         let p = |v: &str| v.parse::<u32>().ok().filter(|&n| n > 0).ok_or_else(bad);
-        Ok(DisplayMode {
+        let mm = |v: &str| u16::try_from(p(v)?).map_err(|_| bad());
+        let mut d = DisplayMode {
             width: p(w)?,
             height: p(h)?,
             hz: p(hz)?,
-            on,
-        })
+            width_mm: 0,
+            height_mm: 0,
+            edid: None,
+            on: true,
+        };
+        for option in parts {
+            match option.split_once('=') {
+                None if option == "off" => d.on = false,
+                Some(("mm", size)) => {
+                    let (w, h) = size.split_once('x').ok_or_else(bad)?;
+                    (d.width_mm, d.height_mm) = (mm(w)?, mm(h)?);
+                }
+                Some(("edid", hex)) => d.edid = Some(parse_edid(hex).ok_or_else(bad)?),
+                _ => return Err(bad()),
+            }
+        }
+        Ok(d)
     }
+}
+
+fn parse_edid(hex: &str) -> Option<EdidBase> {
+    if hex.len() != 2 * EDID_BASE_LEN || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut edid = [0; EDID_BASE_LEN];
+    for (byte, pair) in edid.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(edid)
 }
 
 fn parse_size(s: &str) -> Result<(i32, i32), String> {
@@ -256,6 +288,18 @@ fn main() -> Result<()> {
                 "krun_display_set_refresh_rate",
                 krun::krun_display_set_refresh_rate(ctx, id, d.hz),
             )?;
+            if d.width_mm > 0 {
+                k(
+                    "krun_display_set_physical_size",
+                    krun::krun_display_set_physical_size(ctx, id, d.width_mm, d.height_mm),
+                )?;
+            }
+            if let Some(edid) = &d.edid {
+                k(
+                    "krun_display_set_identity",
+                    krun::krun_display_set_identity(ctx, id, edid.as_ptr(), edid.len()),
+                )?;
+            }
         }
     }
     let states = (args.displays.iter().enumerate())
@@ -265,7 +309,9 @@ fn main() -> Result<()> {
             width: d.width,
             height: d.height,
             refresh_hz: d.hz,
-            ..Default::default()
+            width_mm: d.width_mm,
+            height_mm: d.height_mm,
+            edid: d.edid,
         })
         .collect();
     let displays: &'static display::Displays = Box::leak(Box::new(display::Displays::new(states)?));
@@ -443,4 +489,32 @@ fn main() -> Result<()> {
     let ret = unsafe { krun::krun_start_enter(ctx) };
     krun::check("krun_start_enter", ret)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_display_carries_its_size_and_monitor() {
+        let hex = "00ffffffffffff00".to_owned() + &"ab".repeat(EDID_BASE_LEN - 8);
+        let d: DisplayMode = format!("3840x2160@60,mm=697x392,edid={hex},off").parse().unwrap();
+        assert_eq!((d.width, d.height, d.hz, d.width_mm, d.height_mm, d.on), (3840, 2160, 60, 697, 392, false));
+        let edid = d.edid.unwrap();
+        assert_eq!(edid[..8], [0, 255, 255, 255, 255, 255, 255, 0]);
+        assert_eq!(edid[EDID_BASE_LEN - 1], 0xab);
+    }
+
+    #[test]
+    fn a_display_without_options_is_on_and_anonymous() {
+        let d: DisplayMode = "2560x1440@120".parse().unwrap();
+        assert!(d.on && d.edid.is_none() && d.width_mm == 0);
+    }
+
+    #[test]
+    fn a_short_or_unknown_option_is_refused() {
+        assert!("1x1,edid=00ff".parse::<DisplayMode>().is_err());
+        assert!("1x1,mm=5".parse::<DisplayMode>().is_err());
+        assert!("1x1,sleep".parse::<DisplayMode>().is_err());
+    }
 }

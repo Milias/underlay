@@ -30,7 +30,7 @@ use std::ptr::NonNull;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use underlay_proto::DisplayState;
+use underlay_proto::{DisplayState, EDID_BASE_LEN};
 use underlay_proto::display::RING;
 
 const REPLUG_GAP: Duration = Duration::from_millis(300);
@@ -58,9 +58,9 @@ impl Displays {
 
     /// Applies the app's changes and wakes libkrun to pass them on.
     ///
-    /// A connected display whose size changes is a different monitor on the
-    /// same port, or a new mode chosen on the Mac. The guest sees that as an
-    /// unplug and a replug: compositors pick a mode when a display connects,
+    /// A connected display whose size or monitor changes is a different
+    /// monitor on the same port, or a new mode chosen on the Mac. The guest
+    /// sees that as an unplug and a replug: compositors pick a mode when a display connects,
     /// and keep the old one, which may no longer exist, when only the mode
     /// list changes.
     pub fn update(&'static self, changes: &[DisplayState]) {
@@ -82,7 +82,7 @@ impl Displays {
                         "off".into()
                     }
                 );
-                if s.enabled && c.enabled && (s.width, s.height) != (c.width, c.height) {
+                if s.enabled && c.enabled && (s.width, s.height, s.edid) != (c.width, c.height, c.edid) {
                     s.enabled = false;
                     replug.push(*c);
                 } else {
@@ -122,7 +122,8 @@ impl Displays {
             refresh_rate: s.refresh_hz,
             width_mm: s.width_mm,
             height_mm: s.height_mm,
-            reserved: 0,
+            has_identity: s.edid.is_some() as u32,
+            identity: s.edid.unwrap_or([0; EDID_BASE_LEN]),
         })
     }
 }
