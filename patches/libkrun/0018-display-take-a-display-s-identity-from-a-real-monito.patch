@@ -1,0 +1,393 @@
+From 1f98df10cb12156c3e18275c11f8801a2ab95e24 Mon Sep 17 00:00:00 2001
+From: underlay <underlay@localhost>
+Date: Fri, 11 Dec 2026 20:21:17 +0100
+Subject: [PATCH] display: take a display's identity from a real monitor's EDID
+
+The generated EDID names every display `krun-display` by `RHT`, whatever
+the host's screen is, so the guest's tools and per-monitor settings cannot
+tell the screens apart.
+
+EdidParams gains an optional identity, the base block of a real monitor's
+EDID. The generator copies from it the manufacturer, product code, serial
+number, manufacture week and year, and the monitor name and serial string
+descriptors, and still generates every timing: a monitor's own preferred
+mode is not the one the backend presents.
+
+krun_display_set_identity sets it when the VM is configured. A backend
+sets it later through query_display: krun_display_mode carries the block in
+place of its reserved field, and a changed identity or physical size now
+counts as a change, so the guest reads the EDID again.
+---
+ include/libkrun.h                        | 18 +++++
+ src/devices/src/virtio/gpu/display.rs    | 13 +++-
+ src/devices/src/virtio/gpu/edid.rs       | 90 ++++++++++++++++++++----
+ src/devices/src/virtio/gpu/virtio_gpu.rs | 12 +++-
+ src/display/libkrun_display.h            |  6 +-
+ src/display/src/c_to_rust.rs             |  3 +-
+ src/libkrun/src/lib.rs                   | 39 +++++++++-
+ 7 files changed, 160 insertions(+), 21 deletions(-)
+
+diff --git a/include/libkrun.h b/include/libkrun.h
+index 813a9dd..662b35b 100644
+--- a/include/libkrun.h
++++ b/include/libkrun.h
+@@ -702,6 +702,24 @@ int32_t krun_add_display(uint32_t ctx_id, uint32_t width, uint32_t height);
+  */
+ int32_t krun_display_set_edid(uint32_t ctx_id, uint32_t display_id, const uint8_t* edid_blob, size_t blob_size);
+ 
++/**
++ * Configure the identity of a real monitor for a display
++ *
++ * The generated EDID takes the manufacturer, product code, serial number, manufacture date, name
++ * and serial string from the base block of a monitor's EDID, and still generates every timing.
++ * A display backend can change it at run time through `query_display`.
++ *
++ * Arguments:
++ *  "ctx_id"      - the configuration context ID.
++ *  "display_id"  - the ID of the display (range: 0 to KRUN_MAX_DISPLAYS - 1)
++ *  "base_block"  - the first 128 bytes of the monitor's EDID
++ *  "block_size"  - the size of the block, which must be 128
++ *
++ * Returns:
++ *  Zero on success or a negative error number on failure.
++ */
++int32_t krun_display_set_identity(uint32_t ctx_id, uint32_t display_id, const uint8_t* base_block, size_t block_size);
++
+ /**
+  * Configure DPI of the display reported to the guest
+  *
+diff --git a/src/devices/src/virtio/gpu/display.rs b/src/devices/src/virtio/gpu/display.rs
+index 076f8f4..e5fef30 100644
+--- a/src/devices/src/virtio/gpu/display.rs
++++ b/src/devices/src/virtio/gpu/display.rs
+@@ -1,4 +1,4 @@
+-use super::edid::EdidInfo;
++use super::edid::{EdidInfo, EDID_DATA_LENGTH};
+ use krun_display::{
+     DisplayBackendBasicFramebuffer, DisplayBackendError, DisplayBackendNew, Rect, ResourceFormat,
+ };
+@@ -30,22 +30,29 @@ pub enum DisplayInfoEdid {
+     Provided(Box<[u8]>),
+ }
+ 
+-#[derive(Debug, Clone, Copy)]
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub struct EdidParams {
+     pub refresh_rate: u32,
+     pub physical_size: PhysicalSize,
++    pub identity: Option<EdidIdentity>,
+ }
+ 
++/// The base block of a real monitor's EDID. The generated EDID takes the monitor's identity from
++/// it and generates every timing.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct EdidIdentity(pub [u8; EDID_DATA_LENGTH]);
++
+ impl Default for EdidParams {
+     fn default() -> Self {
+         EdidParams {
+             refresh_rate: 60,
+             physical_size: PhysicalSize::Dpi(300),
++            identity: None,
+         }
+     }
+ }
+ 
+-#[derive(Debug, Copy, Clone)]
++#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+ pub enum PhysicalSize {
+     Dpi(u32),
+     DimensionsMillimeters(u16, u16),
+diff --git a/src/devices/src/virtio/gpu/edid.rs b/src/devices/src/virtio/gpu/edid.rs
+index 46a6197..6b33eef 100644
+--- a/src/devices/src/virtio/gpu/edid.rs
++++ b/src/devices/src/virtio/gpu/edid.rs
+@@ -16,9 +16,9 @@
+ //! "detailed" timing information is first, so we provide a single block of detailed timing
+ //! information and no other form of timing information.
+ //!
+-use super::display::{EdidParams, PhysicalSize};
++use super::display::{EdidIdentity, EdidParams, PhysicalSize};
+ 
+-const EDID_DATA_LENGTH: usize = 128;
++pub const EDID_DATA_LENGTH: usize = 128;
+ const DEFAULT_HORIZONTAL_BLANKING: u16 = 560;
+ const DEFAULT_VERTICAL_BLANKING: u16 = 50;
+ const DEFAULT_HORIZONTAL_FRONT_PORCH: u16 = 64;
+@@ -26,6 +26,22 @@ const DEFAULT_VERTICAL_FRONT_PORCH: u16 = 1;
+ const DEFAULT_HORIZONTAL_SYNC_PULSE: u16 = 192;
+ const DEFAULT_VERTICAL_SYNC_PULSE: u16 = 3;
+ const MILLIMETERS_PER_INCH: f32 = 25.4;
++const DESCRIPTORS: std::ops::Range<usize> = 54..126;
++const DESCRIPTOR_LENGTH: usize = 18;
++const DESCRIPTOR_TEXT_LENGTH: usize = 13;
++const NAME_TAG: u8 = 0xFC;
++const SERIAL_STRING_TAG: u8 = 0xFF;
++const DEFAULT_NAME: &[u8; DESCRIPTOR_TEXT_LENGTH] = b"krun-display\n";
++
++impl EdidIdentity {
++    /// The text of the display descriptor with `tag`, if the monitor has one.
++    fn text(&self, tag: u8) -> Option<&[u8; DESCRIPTOR_TEXT_LENGTH]> {
++        self.0[DESCRIPTORS]
++            .chunks_exact(DESCRIPTOR_LENGTH)
++            .find(|d| d[..3] == [0, 0, 0] && d[3] == tag)
++            .map(|d| d[5..].try_into().unwrap())
++    }
++}
+ 
+ #[derive(Copy, Clone)]
+ pub struct EdidInfo {
+@@ -40,6 +56,7 @@ pub struct EdidInfo {
+     vertical_sync: u16,
+     width_millimeters: u16,
+     height_millimeters: u16,
++    identity: Option<EdidIdentity>,
+ }
+ 
+ impl EdidInfo {
+@@ -67,6 +84,7 @@ impl EdidInfo {
+             vertical_sync: DEFAULT_VERTICAL_SYNC_PULSE,
+             width_millimeters,
+             height_millimeters,
++            identity: params.identity,
+         }
+     }
+ 
+@@ -116,7 +134,7 @@ impl EdidInfo {
+             vec![0; (1 + extensions) * EDID_DATA_LENGTH].into_boxed_slice();
+         let (edid, extension) = edid_box.split_at_mut(EDID_DATA_LENGTH);
+ 
+-        populate_header(edid);
++        populate_header(edid, self.identity.as_ref());
+         populate_edid_version(edid);
+         populate_size(edid, &self);
+         populate_standard_timings(edid, &self);
+@@ -135,8 +153,11 @@ impl EdidInfo {
+         };
+         populate_detailed_timing(&mut edid[54..72], &fallback);
+ 
+-        let block1 = &mut edid[72..90];
+-        populate_display_name(block1);
++        let name = self.identity.as_ref().and_then(|i| i.text(NAME_TAG));
++        populate_text_descriptor(&mut edid[72..90], NAME_TAG, name.unwrap_or(DEFAULT_NAME));
++        if let Some(serial) = self.identity.as_ref().and_then(|i| i.text(SERIAL_STRING_TAG)) {
++            populate_text_descriptor(&mut edid[90..108], SERIAL_STRING_TAG, serial);
++        }
+ 
+         edid[126] = extensions as u8;
+         calculate_checksum(edid);
+@@ -150,12 +171,9 @@ impl EdidInfo {
+     }
+ }
+ 
+-fn populate_display_name(edid_block: &mut [u8]) {
+-    // Display Product Name String Descriptor Tag
+-    edid_block[0..5].clone_from_slice(&[0x00, 0x00, 0x00, 0xFC, 0x00]);
+-    // This should to be padded to 13 bytes, see Section 3.10.3.4
+-    let product_name: &[u8; 13] = b"krun-display\n";
+-    edid_block[5..].clone_from_slice(product_name);
++fn populate_text_descriptor(edid_block: &mut [u8], tag: u8, text: &[u8; DESCRIPTOR_TEXT_LENGTH]) {
++    edid_block[0..5].clone_from_slice(&[0x00, 0x00, 0x00, tag, 0x00]);
++    edid_block[5..].clone_from_slice(text);
+ }
+ 
+ fn populate_detailed_timing(edid_block: &mut [u8], info: &EdidInfo) {
+@@ -274,7 +292,7 @@ fn populate_displayid(extension: &mut [u8], info: &EdidInfo) {
+ }
+ 
+ // The EDID header. This is defined by the EDID spec.
+-fn populate_header(edid: &mut [u8]) {
++fn populate_header(edid: &mut [u8], identity: Option<&EdidIdentity>) {
+     edid[0] = 0x00;
+     edid[1] = 0xFF;
+     edid[2] = 0xFF;
+@@ -284,6 +302,12 @@ fn populate_header(edid: &mut [u8]) {
+     edid[6] = 0xFF;
+     edid[7] = 0x00;
+ 
++    if let Some(identity) = identity {
++        // Manufacturer, product code, serial number, week and year.
++        edid[8..18].copy_from_slice(&identity.0[8..18]);
++        return;
++    }
++
+     // Red Hat 'RHT' is also used in QEMU, though it is not technically officially assigned
+     let manufacturer_name = b"RHT";
+     // 00001 -> A, 00010 -> B, etc
+@@ -438,6 +462,48 @@ mod tests {
+         Some((clock, field(4), field(12)))
+     }
+ 
++    /// A monitor's base block: a 60 Hz preferred timing first, then its name and serial string.
++    fn monitor() -> EdidIdentity {
++        let mut block = [0u8; EDID_DATA_LENGTH];
++        block[..8].copy_from_slice(&[0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]);
++        block[8..18].copy_from_slice(&[0x10, 0xAC, 0x34, 0x12, 0x78, 0x56, 0x34, 0x12, 12, 33]);
++        block[54..56].copy_from_slice(&59400u16.to_le_bytes());
++        populate_text_descriptor(&mut block[72..90], NAME_TAG, b"DELL U3223QE\n");
++        populate_text_descriptor(&mut block[90..108], SERIAL_STRING_TAG, b"ABC1234\n     ");
++        EdidIdentity(block)
++    }
++
++    #[test]
++    fn identity_replaces_who_the_monitor_is_and_not_its_timings() {
++        let identity = monitor();
++        let generated = EdidInfo::new(3840, 2160, &EdidParams::default()).bytes();
++        let params = EdidParams {
++            identity: Some(identity),
++            ..EdidParams::default()
++        };
++        let edid = EdidInfo::new(3840, 2160, &params).bytes();
++
++        assert_eq!(edid[8..18], identity.0[8..18]);
++        assert_eq!(edid[72..90], identity.0[72..90], "name");
++        assert_eq!(edid[90..108], identity.0[90..108], "serial string");
++        assert_eq!(edid[18..72], generated[18..72], "the preferred timing is the presented mode's");
++        assert_eq!(edid[108..126], generated[108..126]);
++        assert_eq!(edid.iter().fold(0u8, |a, &b| a.wrapping_add(b)), 0, "checksum");
++    }
++
++    #[test]
++    fn a_monitor_without_a_name_keeps_the_generated_one() {
++        let mut identity = monitor();
++        identity.0[72..108].fill(0);
++        let params = EdidParams {
++            identity: Some(identity),
++            ..EdidParams::default()
++        };
++        let edid = EdidInfo::new(3840, 2160, &params).bytes();
++        assert_eq!(&edid[77..90], DEFAULT_NAME);
++        assert_eq!(edid[93], 0, "no serial string descriptor");
++    }
++
+     #[test]
+     fn modes_beyond_the_base_block() {
+         for (width, height, refresh_rate) in [
+diff --git a/src/devices/src/virtio/gpu/virtio_gpu.rs b/src/devices/src/virtio/gpu/virtio_gpu.rs
+index fb090aa..d82391f 100644
+--- a/src/devices/src/virtio/gpu/virtio_gpu.rs
++++ b/src/devices/src/virtio/gpu/virtio_gpu.rs
+@@ -49,7 +49,7 @@ use vm_memory::{GuestAddress, GuestMemory, GuestMemoryMmap};
+ const CURSOR_SIZE: u32 = 64;
+ 
+ use super::{GpuError, Result};
+-use crate::virtio::display::{DisplayInfo, DisplayInfoEdid, PhysicalSize};
++use crate::virtio::display::{DisplayInfo, DisplayInfoEdid, EdidIdentity, PhysicalSize};
+ use crate::virtio::fs::ExportTable;
+ use crate::virtio::gpu::protocol::VIRTIO_GPU_FLAG_INFO_RING_IDX;
+ use crate::virtio::{InterruptTransport, VirtioShmRegion};
+@@ -904,8 +904,14 @@ impl VirtioGpu {
+                     params.refresh_rate = mode.refresh_rate;
+                 }
+                 if mode.width_mm > 0 && mode.height_mm > 0 {
+-                    params.physical_size =
+-                        PhysicalSize::DimensionsMillimeters(mode.width_mm, mode.height_mm);
++                    let size = PhysicalSize::DimensionsMillimeters(mode.width_mm, mode.height_mm);
++                    changed |= size != params.physical_size;
++                    params.physical_size = size;
++                }
++                if mode.has_identity != 0 {
++                    let identity = Some(EdidIdentity(mode.identity));
++                    changed |= identity != params.identity;
++                    params.identity = identity;
+                 }
+             }
+             log::debug!("display {id}: enabled {enabled}, {}x{}", d.width, d.height);
+diff --git a/src/display/libkrun_display.h b/src/display/libkrun_display.h
+index 8fc2259..aef1ba5 100644
+--- a/src/display/libkrun_display.h
++++ b/src/display/libkrun_display.h
+@@ -251,6 +251,9 @@ typedef int32_t (*krun_display_release_blob_fn)(void *instance, uint32_t resourc
+  * "width", "height"    - Its mode, in pixels. Ignored when not enabled.
+  * "refresh_rate"       - In Hz; zero keeps the current one.
+  * "width_mm", "height_mm" - Physical size; zero keeps the current one.
++ * "has_identity"       - Non-zero when "identity" holds the base block of a monitor's EDID, whose
++ *                        manufacturer, product, serial number, manufacture date, name and serial
++ *                        string the guest is shown. Zero keeps the current identity.
+  */
+ struct krun_display_mode {
+     uint32_t enabled;
+@@ -259,7 +262,8 @@ struct krun_display_mode {
+     uint32_t refresh_rate;
+     uint16_t width_mm;
+     uint16_t height_mm;
+-    uint32_t reserved;
++    uint32_t has_identity;
++    uint8_t identity[128];
+ };
+ 
+ /**
+diff --git a/src/display/src/c_to_rust.rs b/src/display/src/c_to_rust.rs
+index 24caa06..ad51f64 100644
+--- a/src/display/src/c_to_rust.rs
++++ b/src/display/src/c_to_rust.rs
+@@ -233,7 +233,8 @@ impl DisplayBackendBasicFramebuffer for DisplayBackendInstance {
+             refresh_rate: 0,
+             width_mm: 0,
+             height_mm: 0,
+-            reserved: 0,
++            has_identity: 0,
++            identity: [0; 128],
+         };
+         into_rust_result! {
+             method_call!{ self.query_display(display_id, &raw mut mode) }
+diff --git a/src/libkrun/src/lib.rs b/src/libkrun/src/lib.rs
+index c972c64..12b136c 100644
+--- a/src/libkrun/src/lib.rs
++++ b/src/libkrun/src/lib.rs
+@@ -67,7 +67,7 @@ use vmm::vmm_config::vsock::VsockDeviceConfig;
+ use aws_nitro::enclave::NitroEnclave;
+ 
+ #[cfg(feature = "gpu")]
+-use devices::virtio::display::{DisplayInfoEdid, PhysicalSize, MAX_DISPLAYS};
++use devices::virtio::display::{DisplayInfoEdid, EdidIdentity, PhysicalSize, MAX_DISPLAYS};
+ #[cfg(feature = "input")]
+ use krun_input::{InputConfigBackend, InputEventProviderBackend};
+ 
+@@ -1867,6 +1867,43 @@ pub extern "C" fn krun_display_set_physical_size(
+     -libc::ENOTSUP
+ }
+ 
++#[cfg(feature = "gpu")]
++#[no_mangle]
++#[allow(clippy::missing_safety_doc)]
++pub unsafe extern "C" fn krun_display_set_identity(
++    ctx_id: u32,
++    display_id: u32,
++    base_block: *const u8,
++    size: size_t,
++) -> i32 {
++    with_cfg(ctx_id, |cfg| {
++        let Some(display_info) = cfg.vmr.displays.get_mut(display_id as usize) else {
++            return -libc::EINVAL;
++        };
++        let DisplayInfoEdid::Generated(ref mut edid_params) = display_info.edid else {
++            return -libc::EALREADY;
++        };
++        if base_block.is_null() || size != std::mem::size_of::<EdidIdentity>() {
++            return -libc::EINVAL;
++        }
++        let blob = unsafe { slice::from_raw_parts(base_block, size) };
++        edid_params.identity = Some(EdidIdentity(blob.try_into().unwrap()));
++        KRUN_SUCCESS
++    })
++}
++
++#[cfg(not(feature = "gpu"))]
++#[no_mangle]
++#[allow(clippy::missing_safety_doc)]
++pub unsafe extern "C" fn krun_display_set_identity(
++    _ctx_id: u32,
++    _display_id: u32,
++    _base_block: *const u8,
++    _size: size_t,
++) -> i32 {
++    -libc::ENOTSUP
++}
++
+ #[cfg(feature = "gpu")]
+ #[no_mangle]
+ #[allow(clippy::missing_safety_doc)]
+-- 
+2.56.1
+
