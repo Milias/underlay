@@ -7,12 +7,10 @@ import AppKit
 import SwiftUI
 
 extension App: NSMenuDelegate {
-    /// While the guest is in front nothing of macOS shows and nothing of
-    /// it answers: no Dock, no menu bar, and with process switching off no
-    /// Cmd-Tab and no Mission Control, whose keys and trackpad gestures
-    /// are the guest's then. The app's own chords are the way out.
-    static let guestPresentation: NSApplication.PresentationOptions =
-        [.hideDock, .hideMenuBar, .disableProcessSwitching]
+    /// While the guest is in front nothing of macOS shows: no Dock and no
+    /// menu bar. Mission Control still switches Spaces (KeyTap leaves it
+    /// Ctrl-Left and Ctrl-Right), and the app's own chords are the way out.
+    static let guestPresentation: NSApplication.PresentationOptions = [.hideDock, .hideMenuBar]
 
     func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
