@@ -24,7 +24,7 @@ pub mod exec;
 pub use clip::Clip;
 
 /// Bumped on every incompatible change to either channel.
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 
 /// Control frame header: payload length, kind, and two reserved bytes.
 pub const HEADER_LEN: usize = 8;
@@ -95,6 +95,9 @@ pub enum Kind {
     /// Both ways: a [`Bridge`], between the app and the guest's agent.
     /// underlayd passes it on as it is.
     Bridge = 15,
+    /// App to VMM: where the Mac puts each connected scanout's screen, the
+    /// [`Placement`]s of all of them; sent with every display change.
+    Placements = 16,
 }
 
 impl Kind {
@@ -115,6 +118,7 @@ impl Kind {
             13 => Kind::Suspended,
             14 => Kind::Stats,
             15 => Kind::Bridge,
+            16 => Kind::Placements,
             _ => return None,
         })
     }
@@ -219,6 +223,19 @@ pub struct Notch {
 }
 
 pub const NOTCH_LEN: usize = 20;
+
+/// Where the Mac puts one scanout's screen among its others: the screen's
+/// top left corner in the scanout's own pixels, in the Mac's arrangement,
+/// whose origin is the main display's. `i32 x` and `y` follow the scanout
+/// number, as `u32`s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Placement {
+    pub scanout: u32,
+    pub x: i32,
+    pub y: i32,
+}
+
+pub const PLACEMENT_LEN: usize = 12;
 
 /// The Mac's settings the guest follows; `None` leaves the guest's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -508,6 +525,30 @@ impl Notch {
     }
 }
 
+impl Placement {
+    pub fn list_to_bytes(list: &[Placement]) -> Vec<u8> {
+        let mut b = Vec::with_capacity(list.len() * PLACEMENT_LEN);
+        for p in list {
+            b.extend_from_slice(&p.scanout.to_le_bytes());
+            b.extend_from_slice(&p.x.to_le_bytes());
+            b.extend_from_slice(&p.y.to_le_bytes());
+        }
+        b
+    }
+
+    pub fn list_from_bytes(b: &[u8]) -> Option<Vec<Placement>> {
+        (b.len().is_multiple_of(PLACEMENT_LEN) && b.len() / PLACEMENT_LEN <= MAX_SCANOUTS as usize).then(|| {
+            b.chunks_exact(PLACEMENT_LEN)
+                .map(|c| Placement {
+                    scanout: u32_at(c, 0),
+                    x: u32_at(c, 4) as i32,
+                    y: u32_at(c, 8) as i32,
+                })
+                .collect()
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Frame {
     Hello {
@@ -530,6 +571,7 @@ pub enum Frame {
     Displays(Vec<DisplayState>),
     Wake,
     Notch(Notch),
+    Placements(Vec<Placement>),
     Power(Power),
     Clip(Clip),
     Prefs(Prefs),
@@ -683,6 +725,7 @@ impl Frame {
             Frame::Displays(_) => Kind::Displays,
             Frame::Wake => Kind::Wake,
             Frame::Notch(_) => Kind::Notch,
+            Frame::Placements(_) => Kind::Placements,
             Frame::Power(_) => Kind::Power,
             Frame::Clip(_) => Kind::Clip,
             Frame::Prefs(_) => Kind::Prefs,
@@ -729,6 +772,7 @@ impl Frame {
             Frame::Stats(s) => out.extend_from_slice(&s.to_bytes()),
             Frame::Bridge(b) => out.extend_from_slice(&b.to_bytes()),
             Frame::Notch(n) => out.extend_from_slice(&n.to_bytes()),
+            Frame::Placements(list) => out.extend_from_slice(&Placement::list_to_bytes(list)),
             Frame::Power(p) => out.extend_from_slice(&p.to_bytes()),
             Frame::Clip(c) => out.extend_from_slice(&c.to_bytes()),
             Frame::Prefs(s) => out.extend_from_slice(&s.to_bytes()),
@@ -840,6 +884,7 @@ impl Frame {
                 Frame::Wake
             }
             Kind::Notch => Frame::Notch(Notch::from_bytes(p).ok_or(bad)?),
+            Kind::Placements => Frame::Placements(Placement::list_from_bytes(p).ok_or(bad)?),
             Kind::Power => Frame::Power(Power::from_bytes(p).ok_or(bad)?),
             Kind::Clip => Frame::Clip(Clip::from_bytes(p).ok_or(bad)?),
             Kind::Prefs => Frame::Prefs(Prefs::from_bytes(p).ok_or(bad)?),
@@ -1019,6 +1064,18 @@ mod tests {
                 edid: Some([7; EDID_BASE_LEN]),
             },
         ]));
+    }
+
+    #[test]
+    fn placements_round_trip() {
+        roundtrip(Frame::Placements(vec![
+            Placement { scanout: 1, x: -3840, y: 0 },
+            Placement { scanout: 3, x: 2560, y: -2160 },
+        ]));
+        roundtrip(Frame::Placements(Vec::new()));
+        let mut buf = Vec::new();
+        Frame::Placements(vec![Placement::default(); MAX_SCANOUTS as usize + 1]).encode(&mut buf);
+        assert_eq!(Frame::decode(&buf), Err(Error::BadPayload(Kind::Placements)));
     }
 
     #[test]

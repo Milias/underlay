@@ -10,7 +10,7 @@
 //! Messages share the control channel's header: `u32` payload length,
 //! `u16` kind, two reserved bytes; little-endian.
 
-use crate::{Account, Bridge, Clip, Error, HEADER_LEN, MAX_PAYLOAD, Notch, Power, Prefs};
+use crate::{Account, Bridge, Clip, Error, HEADER_LEN, MAX_PAYLOAD, Notch, Placement, Power, Prefs};
 
 /// The vsock port the agent connects to on the host (CID 2).
 pub const PORT: u32 = 1100;
@@ -22,8 +22,8 @@ pub const PORT: u32 = 1100;
 /// version 3 [`Msg::Power`], version 4 [`Msg::Clip`], version 5
 /// [`Msg::Prefs`], version 6 [`Msg::Account`], version 7 [`Msg::Sleep`]
 /// and [`Msg::Suspended`], version 8 [`Msg::Ports`], version 9
-/// [`Msg::Bridge`].
-pub const VERSION: u32 = 9;
+/// [`Msg::Bridge`], version 10 [`Msg::Placements`].
+pub const VERSION: u32 = 10;
 
 /// The guest's TCP ports that something listens on, for the host to
 /// forward its own localhost to. All of them each time.
@@ -96,6 +96,10 @@ pub enum Msg {
     /// Both ways: a message between the agent and the app, which the host
     /// only carries (see [`Bridge`]).
     Bridge(Bridge),
+    /// Host to guest: where the Mac puts each connected scanout's screen
+    /// (see [`Placement`]), all of them; sent on connecting and whenever
+    /// they change.
+    Placements(Vec<Placement>),
 }
 
 const HELLO: u16 = 1;
@@ -110,6 +114,7 @@ const SLEEP: u16 = 9;
 const SUSPENDED: u16 = 10;
 const PORTS: u16 = 11;
 const BRIDGE: u16 = 12;
+const PLACEMENTS: u16 = 13;
 
 impl Msg {
     /// The message's name, for logs that should not hold a copy's bytes.
@@ -127,6 +132,7 @@ impl Msg {
             Msg::Suspended => "suspended",
             Msg::Ports(_) => "ports",
             Msg::Bridge(_) => "bridge",
+            Msg::Placements(_) => "placements",
         }
     }
 
@@ -139,6 +145,7 @@ impl Msg {
         let account;
         let ports;
         let bridge;
+        let placements;
         let (kind, payload): (u16, &[u8]) = match self {
             Msg::Hello { version } => (HELLO, &version.to_le_bytes()),
             Msg::PowerOff => (POWER_OFF, &[]),
@@ -172,6 +179,10 @@ impl Msg {
             Msg::Bridge(b) => {
                 bridge = b.to_bytes();
                 (BRIDGE, &bridge)
+            }
+            Msg::Placements(list) => {
+                placements = Placement::list_to_bytes(list);
+                (PLACEMENTS, &placements)
             }
         };
         out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
@@ -212,6 +223,7 @@ impl Msg {
             (SUSPENDED, 0) => Msg::Suspended,
             (PORTS, _) => Msg::Ports(Ports::from_bytes(p).ok_or(Error::BadAgentPayload(kind))?),
             (BRIDGE, _) => Msg::Bridge(Bridge::from_bytes(p).ok_or(Error::BadAgentPayload(kind))?),
+            (PLACEMENTS, _) => Msg::Placements(Placement::list_from_bytes(p).ok_or(Error::BadAgentPayload(kind))?),
             (HELLO | POWER_OFF | SET_TIME | NOTCH | POWER | SLEEP | SUSPENDED, _) => {
                 return Err(Error::BadAgentPayload(kind));
             }
@@ -257,6 +269,7 @@ mod tests {
                 capacity: 50,
                 ..Power::default()
             }),
+            Msg::Placements(vec![Placement { scanout: 2, x: -3840, y: 0 }]),
             Msg::Notch(Notch {
                 scanout: 0,
                 x: 1312,

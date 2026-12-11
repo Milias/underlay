@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use underlay_proto::{Account, Clip, Error, Frame, Notch, Power, Prefs};
+use underlay_proto::{Account, Clip, Error, Frame, Notch, Placement, Power, Prefs};
 use underlay_proto::agent::{self, Msg};
 
 pub struct Agent {
@@ -18,6 +18,8 @@ pub struct Agent {
     stream: Mutex<Option<UnixStream>>,
     /// The latest notch of each scanout, for an agent that connects later.
     notches: Mutex<BTreeMap<u32, Notch>>,
+    /// Where the Mac puts each scanout's screen, likewise.
+    placements: Mutex<Vec<Placement>>,
     /// The Mac's latest power state, likewise.
     power: Mutex<Option<Power>>,
     /// The Mac's settings the guest follows, likewise.
@@ -48,6 +50,7 @@ impl Agent {
             path,
             stream: Mutex::new(None),
             notches: Mutex::new(BTreeMap::new()),
+            placements: Mutex::new(Vec::new()),
             power: Mutex::new(None),
             prefs: Mutex::new(None),
             account: Mutex::new(None),
@@ -105,6 +108,10 @@ impl Agent {
         let notches: Vec<Notch> = self.notches.lock().unwrap().values().copied().collect();
         for n in notches.into_iter().filter(|_| version >= 2) {
             self.send(Msg::Notch(n));
+        }
+        let placements = self.placements.lock().unwrap().clone();
+        if version >= 10 && !placements.is_empty() {
+            self.send(Msg::Placements(placements));
         }
         let power = *self.power.lock().unwrap();
         if let Some(p) = power.filter(|_| version >= 3) {
@@ -227,6 +234,15 @@ impl Agent {
         self.notches.lock().unwrap().insert(n.scanout, n);
         if *self.version.lock().unwrap() >= 2 && self.send(Msg::Notch(n)) {
             log::info!("agent: scanout {} notch {}x{} at {},{}", n.scanout, n.width, n.height, n.x, n.y);
+        }
+    }
+
+    /// Tells the guest where the Mac puts each scanout's screen, now and on
+    /// reconnecting.
+    pub fn placements(&self, list: Vec<Placement>) {
+        *self.placements.lock().unwrap() = list.clone();
+        if *self.version.lock().unwrap() >= 10 && self.send(Msg::Placements(list.clone())) {
+            log::info!("agent: placements {list:?}");
         }
     }
 

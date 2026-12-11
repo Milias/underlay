@@ -1128,6 +1128,8 @@ version = "0.1.4"
 dependencies = [
  "anyhow",
  "libc",
+ "serde",
+ "serde_json",
  "underlay-proto",
  "wayland-client",
  "wayland-protocols",
