@@ -84,6 +84,9 @@ final class App: NSObject, NSApplicationDelegate {
     var modes: [Int: ScreenMode] = [:]
     let slots = Slots()
     var edidWatch: Edid.Watch?
+    /// The next return takes every display to the guest's Space (everyDisplayToGuest).
+    var tripOnReturn = false
+    var spaceTrip: SpaceTrip?
     /// Where the Mac's arrangement puts each screen, as the guest was told.
     var placements: [Proto.Placement] = []
     var vm: Process?
@@ -119,7 +122,7 @@ final class App: NSObject, NSApplicationDelegate {
     /// The app's own interface (Interface.swift).
     var statusItem: NSStatusItem?
     var remote: Remote?
-    var hotKey: HotKey?
+    var hotKeys: [HotKey] = []
     var settings: SettingsWindow?
     var escape: EscapeOverlay?
     var escapeTimer: Timer?
@@ -172,11 +175,8 @@ final class App: NSObject, NSApplicationDelegate {
         installMainMenu(false)
         setupStatusItem()
         InputTranslator.onModifiers = { [weak self] in self?.modifiers($0) }
-        hotKey = HotKey { [weak self] in
-            guard let self else { return }
-            // In front with the guest showing: to macOS. Else: to Linux.
-            if NSApp.isActive, !away { hideEscape(); NSApp.hide(nil) } else { goToLinux() }
-        }
+        hotKeys = [HotKey(key: 0x04) { [weak self] in self?.toggleGuest() },
+                   HotKey(key: 0x20) { [weak self] in self?.everyDisplayToGuest() }].compactMap { $0 }
         do {
             display = try DisplayChannel()
         } catch {
@@ -189,6 +189,7 @@ final class App: NSObject, NSApplicationDelegate {
         display.onCursor = { [weak self] scanout, cursor in
             self?.windows[Int(scanout)]?.view.setCursor(cursor)
         }
+        display.onPointerScanout = { [weak self] scanout in self?.parkPointer(on: Int(scanout)) }
         display.start()
         boot()
         if trackpadSize != nil {
@@ -208,6 +209,8 @@ final class App: NSObject, NSApplicationDelegate {
         if options.background { NSApp.hide(nil) }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in self?.syncScreens() }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
+                                                          object: nil, queue: .main) { [weak self] _ in self?.spaceChanged() }
         // A monitor's EDID can reach the registry after its screen reaches AppKit.
         edidWatch = Edid.watch { [weak self] in self?.syncScreens() }
 
@@ -510,6 +513,13 @@ final class App: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// The Mac's hidden cursor waits on the display the guest's pointer is
+    /// on, which is the one Mission Control's keys switch the Space of.
+    func parkPointer(on slot: Int) {
+        guard capture.on, let screen = windows[slot]?.screen else { return }
+        capture.park(globalPoint(parkingPlace(on: screen)))
+    }
+
     /// macOS takes the pointer back, its cursor where the guest's was.
     func releasePointer() {
         guard capture.on else { return }
@@ -612,7 +622,7 @@ final class App: NSObject, NSApplicationDelegate {
 
     /// The app's own shortcuts, Ctrl-Opt-Cmd with: Q shuts the guest down
     /// and quits (again: stops it at once), H hides Underlay to get back to
-    /// macOS, comma opens the settings, S suspends the guest, R restarts
+    /// macOS, U takes every display to the guest's Space, comma opens the settings, S suspends the guest, R restarts
     /// it, F shows or hides the stutter figures, T starts and ends a frame
     /// trace.
     func chord(_ e: NSEvent) -> Bool {
@@ -620,7 +630,7 @@ final class App: NSObject, NSApplicationDelegate {
         // The list of these has done its work, or was not wanted.
         escapeTimer?.invalidate()
         escapeTimer = nil
-        let ours: Set<UInt16> = [0x0C, 0x04, 0x2B, 0x01, 0x0F, 0x03, 0x11]
+        let ours: Set<UInt16> = [0x0C, 0x04, 0x20, 0x2B, 0x01, 0x0F, 0x03, 0x11]
         guard ours.contains(e.keyCode) else { return false }
         // A held chord repeats; one press is one act.
         guard !e.isARepeat else { return true }
@@ -634,8 +644,9 @@ final class App: NSObject, NSApplicationDelegate {
             }
             hideEscape()
         case 0x04:
-            hideEscape()
-            NSApp.hide(nil)
+            toggleGuest()
+        case 0x20:
+            everyDisplayToGuest()
         case 0x2B:
             showSettings()
         case 0x01:

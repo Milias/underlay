@@ -361,6 +361,14 @@ final class PointerCapture {
         if log { NSLog("Underlay: the guest has the pointer") }
     }
 
+    /// Moves the parked cursor. Associating again after the warp spares the
+    /// quarter second macOS otherwise ignores the mouse for.
+    func park(_ point: CGPoint) {
+        guard on else { return }
+        CGWarpMouseCursorPosition(point)
+        CGAssociateMouseAndMouseCursorPosition(0)
+    }
+
     /// Gives the pointer back, the Mac's cursor where the guest's was.
     func end(at point: CGPoint?) {
         guard on else { return }

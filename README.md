@@ -71,6 +71,7 @@ Control-Option-Command:
 | Shortcut | Action |
 |---|---|
 | ⌃⌥⌘H | Switch to macOS. Open Underlay again to return to Linux. |
+| ⌃⌥⌘U | Switch every display to the Space Linux is on, and Linux to the front |
 | ⌃⌥⌘, | Open Underlay's settings |
 | ⌃⌥⌘S | Suspend Linux and switch to macOS |
 | ⌃⌥⌘R | Restart Linux |

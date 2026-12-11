@@ -175,7 +175,9 @@ final class ScreenWindow: NSWindow, NSWindowDelegate {
         delegate = self
         if covering {
             level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 1)
-            collectionBehavior = [.fullScreenNone, .ignoresCycle, .stationary]
+            // On the Space its display shows when it first shows there, and
+            // on that Space from then on (windowDidChangeOcclusionState).
+            collectionBehavior = [.fullScreenNone, .ignoresCycle, .stationary, .moveToActiveSpace]
             hasShadow = false
             cover(screen)
         }
@@ -183,6 +185,12 @@ final class ScreenWindow: NSWindow, NSWindowDelegate {
 
     func cover(_ screen: NSScreen) {
         setFrame(screen.frame, display: true)
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        if occlusionState.contains(.visible), Spaces.steps(from: display, to: self) == 0 {
+            collectionBehavior.remove(.moveToActiveSpace)
+        }
     }
 
     override var canBecomeKey: Bool { true }

@@ -70,14 +70,14 @@ final class KeyTap {
             if type.rawValue == KeyTap.systemDefined { return media(event) }
             return Unmanaged.passUnretained(event)
         }
-        // In the background the app takes one chord, Ctrl-Opt-Cmd-H, which
-        // brings it back; every other key stays with macOS.
+        // In the background the app takes two chords, Ctrl-Opt-Cmd-H and U,
+        // which bring it back; every other key stays with macOS.
         if !NSApp.isActive {
-            guard type == .keyDown, let e = NSEvent(cgEvent: event), e.keyCode == 0x04,
+            guard type == .keyDown, let e = NSEvent(cgEvent: event), [0x04, 0x20].contains(e.keyCode),
                   e.modifierFlags.isSuperset(of: [.control, .option, .command]) else {
                 return Unmanaged.passUnretained(event)
             }
-            DispatchQueue.main.async { NSApp.activate(ignoringOtherApps: true) }
+            DispatchQueue.main.async { [chord] in _ = chord(e) }
             return nil
         }
         guard let view = target(), let e = NSEvent(cgEvent: event), !KeyTap.switchesSpaces(e) else {

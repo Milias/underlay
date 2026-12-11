@@ -216,6 +216,33 @@ extension App: NSMenuDelegate {
         }
     }
 
+    /// Ctrl-Opt-Cmd-H: in front with the guest showing, to macOS; else to Linux.
+    func toggleGuest() {
+        if NSApp.isActive, !away { hideEscape(); NSApp.hide(nil) } else { goToLinux() }
+    }
+
+    /// Ctrl-Opt-Cmd-U: every display to the guest's Space, the guest in front.
+    func everyDisplayToGuest() {
+        guard NSApp.isActive, !away else {
+            tripOnReturn = true
+            return goToLinux()
+        }
+        spaceTrip = SpaceTrip(windows: Array(windows.values))
+        spaceTrip?.start()
+    }
+
+    /// Whether every display shows the guest: none has moved to a Space of
+    /// macOS's (Mission Control's Ctrl-Left and Ctrl-Right).
+    var guestOnEveryDisplay: Bool { windows.values.allSatisfy(\.isOnActiveSpace) }
+
+    /// While a display shows a Space of macOS's, macOS has the pointer and
+    /// the guest follows it over its own displays, as in a window; with the
+    /// guest on every display again, the guest takes the pointer.
+    func spaceChanged() {
+        guard NSApp.isActive, !away else { return }
+        if guestOnEveryDisplay { takePointer() } else { releasePointer() }
+    }
+
     /// The guest in front, from wherever the app is.
     func goToLinux() {
         if away {
@@ -236,6 +263,10 @@ extension App: NSMenuDelegate {
         // Unhiding brings back only the windows that showed when the app
         // hid, not those of screens that came meanwhile.
         windows.values.filter { !$0.isVisible }.forEach { $0.orderFront(nil) }
+        if tripOnReturn {
+            tripOnReturn = false
+            everyDisplayToGuest()
+        }
         // Not from under a window of the app's own that has them (an alert).
         if NSApp.keyWindow == nil, NSApp.modalWindow == nil {
             (windows.values.first { $0.screen == NSScreen.main } ?? windows.values.first)?.makeKeyAndOrderFront(nil)
