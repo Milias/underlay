@@ -97,7 +97,7 @@ impl Follow {
                 inner.hyprland.push(sock);
             }
         }
-        let sway = sway_sockets();
+        let sway = crate::sway::sockets();
         inner.sway.retain(|s, _| sway.contains(s));
         for sock in sway {
             if inner.sway.get(&sock) != Some(&natural) && sway_scroll(&sock, natural) {
@@ -198,15 +198,6 @@ fn hyprland_sockets() -> Vec<PathBuf> {
     out
 }
 
-/// Each running sway's IPC socket, `/run/user/UID/sway-ipc.UID.PID.sock`.
-fn sway_sockets() -> Vec<PathBuf> {
-    read_dir("/run/user")
-        .into_iter()
-        .flat_map(read_dir)
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("sway-ipc.")))
-        .collect()
-}
-
 /// Each user's session bus, `/run/user/UID/bus`, with the user and the
 /// socket's inode.
 fn session_buses() -> Vec<(PathBuf, u32, u64)> {
@@ -259,7 +250,7 @@ fn as_user(bus: &Path, uid: u32, args: &[&str]) -> Option<i32> {
     status.ok()?.code()
 }
 
-fn read_dir(dir: impl AsRef<Path>) -> Vec<PathBuf> {
+pub fn read_dir(dir: impl AsRef<Path>) -> Vec<PathBuf> {
     std::fs::read_dir(dir).map_or_else(|_| Vec::new(), |d| d.flatten().map(|e| e.path()).collect())
 }
 
@@ -307,28 +298,15 @@ fn hyprland_flat_mouse(sock: &Path) -> bool {
     told
 }
 
-/// sway's IPC: "i3-ipc", u32 length, u32 type, payload; RUN_COMMAND is 0.
 fn sway_scroll(sock: &Path, natural: Option<bool>) -> bool {
     let mut cmd = "input type:pointer accel_profile flat".to_owned();
     if let Some(natural) = natural {
         let state = if natural { "enabled" } else { "disabled" };
         cmd += &format!("; input type:touchpad natural_scroll {state}; input type:pointer natural_scroll {state}");
     }
-    let mut msg = b"i3-ipc".to_vec();
-    msg.extend_from_slice(&(cmd.len() as u32).to_ne_bytes());
-    msg.extend_from_slice(&0u32.to_ne_bytes());
-    msg.extend_from_slice(cmd.as_bytes());
-    let told = UnixStream::connect(sock).and_then(|mut s| {
-        s.set_read_timeout(Some(Duration::from_secs(1)))?;
-        s.write_all(&msg)?;
-        let mut header = [0; 14];
-        s.read_exact(&mut header)
-    });
-    match told {
-        Ok(()) => {
-            eprintln!("natural scrolling {natural:?}, mouse flat, in sway at {}", sock.display());
-            true
-        }
-        Err(_) => false,
+    let told = crate::sway::command(sock, &cmd);
+    if told {
+        eprintln!("natural scrolling {natural:?}, mouse flat, in sway at {}", sock.display());
     }
+    told
 }

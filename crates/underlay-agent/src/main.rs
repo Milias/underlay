@@ -5,8 +5,9 @@
 //! of every Wayland session with the Mac's (see `sessions`), and follow the
 //! Mac's time zone and scrolling direction (see `prefs`), and tell the host
 //! which ports are listened on (see `ports`), and run the commands the
-//! Mac's `underlay` asks for (see `exec`). What a desktop
-//! may want from the host (the notch) it publishes on the system bus as
+//! Mac's `underlay` asks for (see `exec`), and put sway's outputs where the
+//! Mac puts its screens (see `sway`). What a desktop may want from the host
+//! (the notch, the placements) it publishes on the system bus as
 //! `org.underlay.Host`.
 //!
 //! It connects to the host over vsock, and connects again whenever the
@@ -26,6 +27,8 @@ mod desk;
 mod exec;
 #[cfg(target_os = "linux")]
 mod gamepad;
+#[cfg(target_os = "linux")]
+mod layout;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -60,6 +63,8 @@ mod usb;
 mod xselection;
 #[cfg(target_os = "linux")]
 mod suspend;
+#[cfg(target_os = "linux")]
+mod sway;
 
 fn main() {
     // `underlay-agent clipboard` is one session's clipboard, started by the

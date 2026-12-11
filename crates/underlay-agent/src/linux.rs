@@ -5,6 +5,7 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::process::{Command, ExitStatus};
 use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
+use crate::bus::Update;
 use underlay_proto::Error;
 use underlay_proto::agent::{self, Msg};
 
@@ -18,6 +19,8 @@ pub fn main() {
     sessions.start();
     let follow = crate::prefs::Follow::default();
     follow.start();
+    let arrangement = crate::sway::Arrangement::default();
+    arrangement.start();
     let suspend = crate::suspend::Suspend::default();
     suspend.start();
     let ports = crate::ports::Ports::default();
@@ -32,7 +35,7 @@ pub fn main() {
         match connect() {
             Ok(conn) => {
                 wait = Duration::from_secs(1);
-                match serve(conn, &bus, &mut supplies, &sessions, &follow, &suspend, &ports, &desks) {
+                match serve(conn, &bus, &mut supplies, &sessions, &follow, &arrangement, &suspend, &ports, &desks) {
                     Ok(()) => eprintln!("the host closed the connection"),
                     Err(e) => eprintln!("{e:#}"),
                 }
@@ -81,10 +84,11 @@ pub fn connect_to(port: u32) -> Result<File> {
 
 fn serve(
     mut conn: File,
-    bus: &Sender<underlay_proto::Notch>,
+    bus: &Sender<crate::bus::Update>,
     supplies: &mut crate::power::Supplies,
     sessions: &crate::sessions::Sessions,
     follow: &crate::prefs::Follow,
+    arrangement: &crate::sway::Arrangement,
     suspend: &crate::suspend::Suspend,
     ports: &crate::ports::Ports,
     desks: &crate::desk::Desks,
@@ -117,7 +121,7 @@ fn serve(
     // A host before protocol 9 carries nothing between the app and a desktop.
     desks.set_host(conn.try_clone().ok().filter(|_| version >= 9));
     crate::unlock::report(desks);
-    let served = serve_messages(&mut conn, &mut buf, bus, supplies, sessions, follow, suspend, desks);
+    let served = serve_messages(&mut conn, &mut buf, bus, supplies, sessions, follow, arrangement, suspend, desks);
     desks.set_host(None);
     ports.set_host(None);
     sessions.set_host(None);
@@ -128,10 +132,11 @@ fn serve(
 fn serve_messages(
     conn: &mut File,
     buf: &mut Vec<u8>,
-    bus: &Sender<underlay_proto::Notch>,
+    bus: &Sender<crate::bus::Update>,
     supplies: &mut crate::power::Supplies,
     sessions: &crate::sessions::Sessions,
     follow: &crate::prefs::Follow,
+    arrangement: &crate::sway::Arrangement,
     suspend: &crate::suspend::Suspend,
     desks: &crate::desk::Desks,
 ) -> Result<()> {
@@ -146,7 +151,11 @@ fn serve_messages(
             Msg::Sleep => suspend.mac_sleeping(),
             Msg::Suspended | Msg::Ports(_) => bail!("the host sent a message that is the guest's to send"),
             Msg::Notch(n) => {
-                let _ = bus.send(n);
+                let _ = bus.send(Update::Notch(n));
+            }
+            Msg::Placements(list) => {
+                arrangement.update(list.clone());
+                let _ = bus.send(Update::Placements(list));
             }
             Msg::Power(p) => supplies.update(p),
             Msg::Clip(c) => sessions.mac_copied(c),
