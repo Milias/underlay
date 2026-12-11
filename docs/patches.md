@@ -6,7 +6,7 @@ applied to the base listed below.
 
 | Project | Base | Patches | Applied by |
 |---|---|---|---|
-| [libkrun](#libkrun) | `stable-1.19.x` at `9624b41` (v1.19.8) | 26 | `vendor/build.sh`, with `git am` |
+| [libkrun](#libkrun) | `stable-1.19.x` at `9624b41` (v1.19.8) | 28 | `vendor/build.sh`, with `git am` |
 | [virglrenderer](#virglrenderer) | `main` at `b3a13ac` | 3 | `vendor/build.sh`, with `git am` |
 | [Mesa](#mesa-kosmickrisp) | `mesa-26.3.1` | 13 | `vendor/build.sh`, with `git apply` |
 | [Linux](#linux-kernel) | Arch Linux ARM's `linux-aarch64` 7.3.8 | 7 | `guest/kernel/PKGBUILD` |
@@ -29,6 +29,7 @@ described below.
 | `0016` Keep 2D resources intact | A failed 2D transfer no longer leaves the resource unusable for every later transfer. |
 | `0019` Physical display size | Refreshes the EDID when a replacement display has the same resolution but different physical dimensions. |
 | `0020` Mirrored flushes | Track every pending scanout in a single descriptor and complete it once the last one is released. |
+| `0031` Monitor identity | `krun_display_set_identity` and `krun_display_mode` give a display the manufacturer, product, serial number, name and serial string of a real monitor's EDID. Every timing is still generated. A changed identity makes the guest read the EDID again. |
 
 ### Cursor
 
