@@ -420,17 +420,22 @@ final class App: NSObject, NSApplicationDelegate {
             let screen = screens[slot]
             if let screen {
                 let mode = Screens.mode(screen, edids: edids)
-                if let w = windows[slot], w.screen != screen {
+                if let w = windows[slot], w.display != Screens.id(screen) {
                     close(slot)
                 }
-                if windows[slot] == nil {
+                if let w = windows[slot] {
+                    // macOS moves screens when the arrangement changes.
+                    if modes[slot] != mode || (!options.windowed && w.frame != screen.frame) {
+                        w.cover(screen)
+                    }
+                    if modes[slot] != mode {
+                        changes.append(state(slot, mode, on: true))
+                    }
+                } else {
                     open(slot, on: screen)
                     if !initial || modes[slot] != mode {
                         changes.append(state(slot, mode, on: true))
                     }
-                } else if modes[slot] != mode {
-                    windows[slot]!.cover(screen)
-                    changes.append(state(slot, mode, on: true))
                 }
                 modes[slot] = mode
                 NSLog("Underlay: scanout %d on %@ at %@", slot, screen.localizedName, mode.arg)
@@ -579,7 +584,9 @@ final class App: NSObject, NSApplicationDelegate {
         display.setLayer(win.view.tiles, pacer: pacer, overlay: win.view.overlay, for: UInt32(slot))
         windows[slot] = win
         showHUD(slot)
-        win.makeKeyAndOrderFront(nil)
+        // A screen that comes while macOS is in front waits for the guest's
+        // return, which brings every window back (cameBack).
+        if !NSApp.isHidden { win.makeKeyAndOrderFront(nil) }
     }
 
     /// The stutter figures over a screen, as the "hud" default says.

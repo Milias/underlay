@@ -233,6 +233,9 @@ extension App: NSMenuDelegate {
             sleep.manual = false
             control?.send(Proto.wake())
         }
+        // Unhiding brings back only the windows that showed when the app
+        // hid, not those of screens that came meanwhile.
+        windows.values.filter { !$0.isVisible }.forEach { $0.orderFront(nil) }
         // Not from under a window of the app's own that has them (an alert).
         if NSApp.keyWindow == nil, NSApp.modalWindow == nil {
             (windows.values.first { $0.screen == NSScreen.main } ?? windows.values.first)?.makeKeyAndOrderFront(nil)

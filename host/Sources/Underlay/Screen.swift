@@ -151,12 +151,16 @@ final class ScreenView: NSView {
 
 final class ScreenWindow: NSWindow, NSWindowDelegate {
     let view: ScreenView
+    /// The display the window shows the scanout on. `screen` cannot say:
+    /// it is nil while the app is hidden.
+    let display: CGDirectDisplayID
 
     /// Covering windows take the whole panel, the rows beside the notch
     /// included; macOS's own full screen stops below the notch. They sit
     /// above the menu bar, which the app hides while it is active.
     init(screen: NSScreen, input: InputTranslator, capture: PointerCapture, covering: Bool) {
         view = ScreenView(frame: NSRect(origin: .zero, size: screen.frame.size), input: input, capture: capture)
+        display = Screens.id(screen)
         super.init(contentRect: screen.frame,
                    styleMask: covering ? [.borderless] : [.titled, .resizable, .closable, .miniaturizable],
                    backing: .buffered, defer: false)
