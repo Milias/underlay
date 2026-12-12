@@ -132,7 +132,7 @@ final class Tiles {
         let width = Int(size.width), height = Int(size.height)
         guard width > 0, height > 0,
               let out = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  space: DisplayChannel.colorSpace,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
                                       | CGBitmapInfo.byteOrder32Little.rawValue) else { return nil }
         out.setFillColor(CGColor(red: 1, green: 0, blue: 1, alpha: 1))
