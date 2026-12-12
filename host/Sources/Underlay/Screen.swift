@@ -201,6 +201,14 @@ final class ScreenWindow: NSWindow, NSWindowDelegate {
         setFrame(screen.frame, display: true)
     }
 
+    /// Joining the active Space, a window is moved onto the active display
+    /// too. A covering window goes back to its own.
+    func windowDidMove(_ notification: Notification) {
+        guard !styleMask.contains(.titled),
+              let screen = NSScreen.screens.first(where: { Screens.id($0) == display }), frame != screen.frame else { return }
+        cover(screen)
+    }
+
     func windowDidChangeOcclusionState(_ notification: Notification) {
         if occlusionState.contains(.visible), Spaces.steps(from: display, to: self) == 0 {
             collectionBehavior.remove(.moveToActiveSpace)
