@@ -15,7 +15,6 @@ final class DisplayChannel {
     /// cursors are matched to each display's profile like any Mac app's;
     /// untagged, a wide-gamut display shows them oversaturated.
     static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-    private static let surfaceColorSpace = colorSpace.copyPropertyList()!
 
     let name: String
     private let port: mach_port_t
@@ -137,7 +136,7 @@ final class DisplayChannel {
             for i in 0..<Proto.ring {
                 let p = u32(buf, 28 + 12 * i)
                 if let s = IOSurfaceLookupFromMachPort(p) {
-                    IOSurfaceSetValue(s, kIOSurfaceColorSpace, DisplayChannel.surfaceColorSpace)
+                    IOSurfaceSetValue(s, kIOSurfaceColorSpace, CGColorSpace.sRGB)
                     surfaces.append(unsafeBitCast(s, to: IOSurface.self))
                 }
                 mach_port_deallocate(mach_task_self_, p)
