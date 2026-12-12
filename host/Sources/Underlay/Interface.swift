@@ -144,7 +144,7 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
             alert.informativeText = "Save your work in \(Machines.current.name) first. Only one machine can run at a time."
             alert.addButton(withTitle: "Power Off and Start")
             alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            guard alert.runModalOverScreens() == .alertFirstButtonReturn else { return }
         }
         open(machine: m, with: ["--start"])
     }

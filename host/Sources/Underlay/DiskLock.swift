@@ -228,7 +228,7 @@ final class DiskLock {
         alert.window.initialFirstResponder = field
         dialog = alert.window
         NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn, unlock.isEnabled else { return nil }
+        guard alert.runModalOverScreens() == .alertFirstButtonReturn, unlock.isEnabled else { return nil }
         return Data(field.stringValue.utf8)
     }
 }

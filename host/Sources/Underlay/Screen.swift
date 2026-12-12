@@ -226,6 +226,10 @@ extension GuestSpaceWindow {
 }
 
 final class ScreenWindow: NSWindow, NSWindowDelegate, GuestSpaceWindow {
+    /// Over the menu bar, which a covering window hides, and so over every
+    /// panel and alert.
+    static let coveringLevel = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 1)
+
     let view: ScreenView
     private var bar: WindowBar?
     private var windowedPlacement: (frame: NSRect, display: String)?
@@ -261,7 +265,7 @@ final class ScreenWindow: NSWindow, NSWindowDelegate, GuestSpaceWindow {
     }
 
     private func configureCovering() {
-        level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 1)
+        level = Self.coveringLevel
         // GuestSpace.restore orders each off-Space scanout back in.
         collectionBehavior = [.fullScreenNone, .ignoresCycle, .stationary, .moveToActiveSpace]
         hasShadow = false
@@ -384,5 +388,14 @@ final class ScreenWindow: NSWindow, NSWindowDelegate, GuestSpaceWindow {
     // Borderless windows are otherwise kept below the menu bar.
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         styleMask.contains(.titled) ? super.constrainFrameRect(frameRect, to: screen) : frameRect
+    }
+}
+
+extension NSAlert {
+    /// Runs the alert over the windows covering the screens, which would
+    /// otherwise hide it and take its clicks.
+    func runModalOverScreens() -> NSApplication.ModalResponse {
+        window.level = NSWindow.Level(rawValue: ScreenWindow.coveringLevel.rawValue + 1)
+        return runModal()
     }
 }
