@@ -502,7 +502,7 @@ final class App: NSObject, NSApplicationDelegate {
         guard Config.linuxTakesPointer, !options.windowed, !away, !capture.on,
               let w = (NSApp.keyWindow as? ScreenWindow) ?? windows.values.first, let screen = w.screen else { return }
         capture.begin(park: globalPoint(parkingPlace(on: screen)))
-        windows.values.forEach { $0.view.overlay.show(true); $0.view.refreshCursor() }
+        windows.values.forEach { $0.view.refreshCursor() }
         // A cursor set as the app comes to the front can be lost: set it
         // again once activation has settled.
         for delay in [0.1, 0.5] {
@@ -543,7 +543,7 @@ final class App: NSObject, NSApplicationDelegate {
             w.view.overlay.hotSpot().map { globalPoint(w.convertPoint(toScreen: w.view.convert($0, to: nil))) }
         }
         capture.end(at: point)
-        windows.values.forEach { $0.view.overlay.show(false); $0.view.refreshCursor() }
+        windows.values.forEach { $0.view.refreshCursor() }
     }
 
     /// AppKit's screen coordinates (origin bottom left of the first screen)
@@ -605,7 +605,7 @@ final class App: NSObject, NSApplicationDelegate {
         let win = ScreenWindow(screen: screen, input: input, capture: capture, covering: !options.windowed)
         let pacer = Pacer(scanout: UInt32(slot), view: win.view) { [weak self] in self?.control.send($0) }
         pacers[slot] = pacer
-        win.view.overlay.show(capture.on)
+        win.view.overlay.show(win.view.covering)
         display.setLayer(win.view.tiles, pacer: pacer, overlay: win.view.overlay, for: UInt32(slot))
         windows[slot] = win
         showHUD(slot)

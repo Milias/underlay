@@ -5,8 +5,12 @@ import AppKit
 final class ScreenView: NSView {
     let input: InputTranslator
     let capture: PointerCapture
-    /// The guest's cursor, drawn while the guest owns the pointer.
+    /// The guest's cursor, drawn where the guest puts it on a window that
+    /// covers its screen. The guest's compositor reports no hot spot, so
+    /// the Mac's cursor wearing the guest's image would sit off from where
+    /// clicks land.
     let overlay = CursorOverlay()
+    let covering: Bool
     /// The guest's screen.
     let tiles = Tiles()
     /// Frame rate and stutter, on request.
@@ -23,9 +27,10 @@ final class ScreenView: NSView {
         return NSCursor(image: image, hotSpot: .zero)
     }()
 
-    init(frame: NSRect, input: InputTranslator, capture: PointerCapture) {
+    init(frame: NSRect, input: InputTranslator, capture: PointerCapture, covering: Bool) {
         self.input = input
         self.capture = capture
+        self.covering = covering
         super.init(frame: frame)
         wantsLayer = true
         layer = CALayer()
@@ -45,9 +50,9 @@ final class ScreenView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    /// The guest's cursor as the host's, while macOS has the pointer: it
-    /// follows the mouse with no frame of delay. Hidden while the guest
-    /// draws its own or has none.
+    /// The guest's cursor as the host's, in a window: it follows the mouse
+    /// with no frame of delay. Hidden while the overlay draws the guest's
+    /// or the guest has none.
     private var cursor: NSCursor?
 
     /// Sets the guest's cursor from its pixels, which are the scanout's.
@@ -77,10 +82,10 @@ final class ScreenView: NSView {
         }
     }
 
-    /// While the guest has the pointer the Mac's cursor waits, parked, and
-    /// the overlay draws the guest's: a cursor set then would show at the
-    /// parking place, so it is the blank one.
-    private var shownCursor: NSCursor { capture.on ? blank : cursor ?? blank }
+    /// On a covering window the overlay draws the guest's cursor, and the
+    /// Mac's is the blank one; parked while the guest has the pointer, it
+    /// would otherwise show at the parking place.
+    private var shownCursor: NSCursor { covering ? blank : cursor ?? blank }
 
     override func resetCursorRects() { addCursorRect(bounds, cursor: shownCursor) }
 
@@ -173,7 +178,8 @@ final class ScreenWindow: NSWindow, NSWindowDelegate {
     /// included; macOS's own full screen stops below the notch. They sit
     /// above the menu bar, which the app hides while it is active.
     init(screen: NSScreen, input: InputTranslator, capture: PointerCapture, covering: Bool) {
-        view = ScreenView(frame: NSRect(origin: .zero, size: screen.frame.size), input: input, capture: capture)
+        view = ScreenView(frame: NSRect(origin: .zero, size: screen.frame.size), input: input, capture: capture,
+                          covering: covering)
         display = Screens.id(screen)
         super.init(contentRect: screen.frame,
                    styleMask: covering ? [.borderless] : [.titled, .resizable, .closable, .miniaturizable],
