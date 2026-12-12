@@ -130,11 +130,14 @@ final class ScreenView: NSView {
     }
 
     private func button(_ e: NSEvent, down: Bool) {
-        if capture.on {
-            capture.button(e, down: down)
-        } else {
-            if down { move(e) }
+        if capture.on { return capture.button(e, down: down) }
+        if down { move(e) }
+        // The guest presses every device's buttons where its one pointer is,
+        // and the mouse has the buttons the absolute pointer lacks.
+        if e.buttonNumber <= 2 {
             input.button(e, down: down)
+        } else {
+            capture.mouse.button(e, down: down)
         }
     }
 
