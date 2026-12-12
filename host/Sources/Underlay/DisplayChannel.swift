@@ -24,6 +24,12 @@ struct ScanoutCursor {
 }
 
 final class DisplayChannel {
+    /// The guest's compositor draws in sRGB. Tagged with it, its frames and
+    /// cursors are matched to each display's profile like any Mac app's;
+    /// untagged, a wide-gamut display shows them oversaturated.
+    static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    private static let surfaceColorSpace = colorSpace.copyPropertyList()!
+
     let name: String
     private let port: mach_port_t
     private let queue = DispatchQueue(label: "underlay.display", qos: .userInteractive)
@@ -206,6 +212,7 @@ final class DisplayChannel {
             for i in 0..<Proto.ring {
                 let p = u32(buf, 28 + 12 * i)
                 if let s = IOSurfaceLookupFromMachPort(p) {
+                    IOSurfaceSetValue(s, kIOSurfaceColorSpace, DisplayChannel.surfaceColorSpace)
                     surfaces.append(unsafeBitCast(s, to: IOSurface.self))
                 }
                 mach_port_deallocate(mach_task_self_, p)
@@ -270,7 +277,7 @@ final class DisplayChannel {
                let data = CFDataCreate(nil, buf.advanced(by: 44).assumingMemoryBound(to: UInt8.self), width * height * 4),
                let provider = CGDataProvider(data: data),
                let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
-                                   bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                   bytesPerRow: width * 4, space: DisplayChannel.colorSpace,
                                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue
                                        | CGBitmapInfo.byteOrder32Little.rawValue),
                                    provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) {
