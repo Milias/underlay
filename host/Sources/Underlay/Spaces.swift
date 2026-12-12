@@ -70,13 +70,20 @@ enum Spaces {
 
 /// Takes displays, one after another, to the Space of their guest window.
 /// Mission Control moves the display the cursor is on when it reads the
-/// keys, so each display waits for the one before it to arrive.
+/// keys, so each display waits for the one before it to arrive. It drops
+/// keys that come while a Space slides or while the chord that started the
+/// trip is still held, so the trip waits for the chord's release and sends
+/// a display that has not arrived its keys again.
 final class SpaceTrip {
     private var waiting: [ScreenWindow]
     private var moving: ScreenWindow?
+    private var tries = 0
     private let cursor = CGEvent(source: nil)?.location
     private var observer: NSObjectProtocol?
     private var timeout: Timer?
+
+    private static let triesPerDisplay = 3
+    private static let chord: CGEventFlags = [.maskControl, .maskAlternate, .maskCommand]
 
     init(windows: [ScreenWindow]) { waiting = windows }
 
@@ -86,25 +93,44 @@ final class SpaceTrip {
         observer = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.arrived() }
+        afterRelease()
+    }
+
+    private func afterRelease() {
+        guard CGEventSource.flagsState(.hidSystemState).isDisjoint(with: Self.chord) else {
+            timeout = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: false) { [weak self] _ in self?.afterRelease() }
+            return
+        }
         next()
     }
 
-    /// The next display that is not on its window's Space yet, counted
-    /// when its turn comes: the one before can have moved it.
+    /// The display still on its way, or the next one not on its window's
+    /// Space yet, counted when its turn comes: the one before can have
+    /// moved it.
     private func next() {
         timeout?.invalidate()
+        if let moving, tries < Self.triesPerDisplay, let steps = Spaces.steps(from: moving.display, to: moving), steps != 0 {
+            return send(steps)
+        }
         moving = nil
         while !waiting.isEmpty {
             let window = waiting.removeFirst()
             guard let steps = Spaces.steps(from: window.display, to: window), steps != 0 else { continue }
             moving = window
-            let bounds = CGDisplayBounds(window.display)
-            CGWarpMouseCursorPosition(CGPoint(x: bounds.midX, y: bounds.midY))
-            Spaces.move(steps)
-            timeout = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { [weak self] _ in self?.next() }
-            return
+            tries = 0
+            return send(steps)
         }
         finish()
+    }
+
+    private func send(_ steps: Int) {
+        guard let moving else { return }
+        tries += 1
+        NSLog("Underlay: display %u goes %d Spaces over, try %d", moving.display, steps, tries)
+        let bounds = CGDisplayBounds(moving.display)
+        CGWarpMouseCursorPosition(CGPoint(x: bounds.midX, y: bounds.midY))
+        Spaces.move(steps)
+        timeout = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { [weak self] _ in self?.next() }
     }
 
     private func arrived() {
