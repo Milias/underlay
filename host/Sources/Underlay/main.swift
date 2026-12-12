@@ -739,7 +739,7 @@ final class App: NSObject, NSApplicationDelegate {
             let alert = NSAlert()
             alert.messageText = "The guest is already running"
             alert.informativeText = "Another program is using the guest's disk. Quit it, then open Underlay again."
-            alert.runModal()
+            _ = alert.runModalOverScreens()
         }
         vmGone()
     }
@@ -776,7 +776,7 @@ final class App: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: "Quit")
         if options.bundled { alert.addButton(withTitle: "Show Logs") }
         NSApp.activate()
-        switch alert.runModal() {
+        switch alert.runModalOverScreens() {
         case .alertFirstButtonReturn:
             if !options.windowed, !away { NSApp.presentationOptions = App.guestPresentation }
             reboot()

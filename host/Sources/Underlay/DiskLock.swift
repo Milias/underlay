@@ -184,7 +184,7 @@ final class DiskLock: ObservableObject {
         alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = field
         NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn, !field.stringValue.isEmpty else { return nil }
+        guard alert.runModalOverScreens() == .alertFirstButtonReturn, !field.stringValue.isEmpty else { return nil }
         return Data(field.stringValue.utf8)
     }
 }

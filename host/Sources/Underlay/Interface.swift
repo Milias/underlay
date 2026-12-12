@@ -92,7 +92,7 @@ extension App: NSMenuDelegate {
         alert.informativeText = "\(Machines.current.name) shuts down first, then Underlay opens again on \(m.name)."
         alert.addButton(withTitle: "Open")
         alert.addButton(withTitle: "Cancel")
-        if alert.runModal() == .alertFirstButtonReturn { open(machine: m) }
+        if alert.runModalOverScreens() == .alertFirstButtonReturn { open(machine: m) }
     }
 
     /// Shuts the guest down and has the app open again on another machine.
