@@ -189,7 +189,7 @@ final class App: NSObject, NSApplicationDelegate {
         display.onCursor = { [weak self] scanout, cursor in
             self?.windows[Int(scanout)]?.view.setCursor(cursor)
         }
-        display.onPointerScanout = { [weak self] scanout in self?.parkPointer(on: Int(scanout)) }
+        display.onPointerScanout = { [weak self] scanout in self?.guestPointerMoved(to: Int(scanout)) }
         display.start()
         boot()
         if trackpadSize != nil {
@@ -518,6 +518,21 @@ final class App: NSObject, NSApplicationDelegate {
     func parkPointer(on slot: Int) {
         guard capture.on, let screen = windows[slot]?.screen else { return }
         capture.park(globalPoint(parkingPlace(on: screen)))
+    }
+
+    /// The guest's pointer went to another screen. When the guest moved it
+    /// there itself, as a workspace switch does, the Mac's cursor follows,
+    /// so the two stay one pointer. Only while the mouse is still: in a
+    /// fast crossing the guest's report trails the mouse.
+    func guestPointerMoved(to slot: Int) {
+        if capture.on { return parkPointer(on: slot) }
+        guard NSApp.isActive, !away, let w = windows[slot], w.isOnActiveSpace,
+              !w.frame.contains(NSEvent.mouseLocation),
+              CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .mouseMoved) > 0.25 else { return }
+        let point = w.view.overlay.hotSpot() ?? NSPoint(x: w.view.bounds.midX, y: w.view.bounds.midY)
+        CGWarpMouseCursorPosition(globalPoint(w.convertPoint(toScreen: w.view.convert(point, to: nil))))
+        // Spares the quarter second macOS ignores the mouse for after a warp.
+        CGAssociateMouseAndMouseCursorPosition(1)
     }
 
     /// macOS takes the pointer back, its cursor where the guest's was.
