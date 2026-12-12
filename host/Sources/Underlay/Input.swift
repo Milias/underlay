@@ -91,14 +91,15 @@ enum Evdev {
 ///
 /// macOS multiplies a wheel's delta by its own acceleration, and no field of
 /// the event keeps the count before it. A wheel event counts as one click,
-/// by the sign of its delta, so the guest's own scrolling is the only one
-/// to accelerate.
+/// a whole notch by the sign of its delta, so the guest's own scrolling is
+/// the only one to accelerate, and an application that scrolls by notches
+/// moves at every click.
 struct WheelSteps {
-    private static let clickStep = 12.0
+    private static let notch = 120.0
     private var remainder = (x: 0.0, y: 0.0)
 
     private func steps(_ delta: Double, precise: Bool) -> Double {
-        precise ? delta * 120.0 / 12.0 : delta.sign == .minus ? -Self.clickStep : Self.clickStep
+        precise ? delta * Self.notch / 12.0 : delta.sign == .minus ? -Self.notch : Self.notch
     }
 
     mutating func events(_ e: NSEvent) -> [Proto.Event] {
