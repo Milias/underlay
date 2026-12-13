@@ -3,8 +3,12 @@
 //!
 //! Besides the commands other modules send, the agent puts each scanout's
 //! output where the Mac puts its screen (see `layout`) and maps each
-//! scanout's pointer onto it (see `pointers`), every two seconds, which also
-//! restores both after sway reloads its configuration.
+//! scanout's pointer onto it (see `pointers`), whenever the Mac sends new
+//! placements and whenever sway says something changed that undoes either:
+//! an output, a reload of its configuration or a new input (see `follow`).
+
+mod events;
+mod follow;
 
 use crate::layout::{self, Output};
 use crate::pointers::{self, Input};
@@ -13,11 +17,12 @@ use serde::Deserialize;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use underlay_proto::Placement;
 
-const SCAN: Duration = Duration::from_secs(2);
+const RUN_USER: &str = "/run/user";
 const TIMEOUT: Duration = Duration::from_secs(1);
 const MAGIC: &[u8; 6] = b"i3-ipc";
 const HEADER_LEN: usize = 14;
@@ -28,36 +33,47 @@ const MAX_REPLY: usize = 1 << 20;
 #[repr(u32)]
 enum Message {
     RunCommand = 0,
+    Subscribe = 2,
     GetOutputs = 3,
     GetInputs = 100,
 }
 
 /// Each running sway's IPC socket, `/run/user/UID/sway-ipc.UID.PID.sock`.
 pub fn sockets() -> Vec<PathBuf> {
-    crate::prefs::read_dir("/run/user")
+    crate::prefs::read_dir(RUN_USER)
         .into_iter()
         .flat_map(crate::prefs::read_dir)
         .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("sway-ipc.")))
         .collect()
 }
 
-fn request(sock: &Path, message: Message, payload: &str) -> std::io::Result<Vec<u8>> {
-    let mut s = UnixStream::connect(sock)?;
-    s.set_read_timeout(Some(TIMEOUT))?;
+fn write_message(stream: &mut UnixStream, message: Message, payload: &str) -> std::io::Result<()> {
     let mut msg = MAGIC.to_vec();
     msg.extend_from_slice(&(payload.len() as u32).to_ne_bytes());
     msg.extend_from_slice(&(message as u32).to_ne_bytes());
     msg.extend_from_slice(payload.as_bytes());
-    s.write_all(&msg)?;
+    stream.write_all(&msg)
+}
+
+/// The type and payload of the next reply or event.
+fn read_frame(stream: &mut UnixStream) -> std::io::Result<(u32, Vec<u8>)> {
     let mut header = [0; HEADER_LEN];
-    s.read_exact(&mut header)?;
+    stream.read_exact(&mut header)?;
     let len = u32::from_ne_bytes(header[MAGIC.len()..MAGIC.len() + 4].try_into().unwrap()) as usize;
     if len > MAX_REPLY {
         return Err(std::io::Error::other(format!("a reply of {len} bytes")));
     }
-    let mut reply = vec![0; len];
-    s.read_exact(&mut reply)?;
-    Ok(reply)
+    let kind = u32::from_ne_bytes(header[MAGIC.len() + 4..].try_into().unwrap());
+    let mut payload = vec![0; len];
+    stream.read_exact(&mut payload)?;
+    Ok((kind, payload))
+}
+
+fn request(sock: &Path, message: Message, payload: &str) -> std::io::Result<Vec<u8>> {
+    let mut s = UnixStream::connect(sock)?;
+    s.set_read_timeout(Some(TIMEOUT))?;
+    write_message(&mut s, message, payload)?;
+    Ok(read_frame(&mut s)?.1)
 }
 
 /// Runs a sway command; false if sway could not be asked.
@@ -119,30 +135,46 @@ fn inputs(sock: &Path) -> Option<Vec<Input>> {
 
 /// The Mac's arrangement, which each sway's outputs are put in, and the
 /// pointers onto them.
-#[derive(Clone, Default)]
-pub struct Arrangement(Arc<Mutex<Vec<Placement>>>);
+#[derive(Clone)]
+pub struct Arrangement {
+    placements: Arc<Mutex<Vec<Placement>>>,
+    reapply: Sender<()>,
+}
 
 impl Arrangement {
-    pub fn start(&self) {
-        let me = self.clone();
+    pub fn start() -> Self {
+        let (reapply, requests) = channel();
+        let me = Self {
+            placements: Arc::default(),
+            reapply,
+        };
+        let applier = me.clone();
+        let follower = me.reapply.clone();
         let spawned = std::thread::Builder::new().name("arrangement".into()).spawn(move || {
-            loop {
-                me.apply();
-                std::thread::sleep(SCAN);
+            while requests.recv().is_ok() {
+                while requests.try_recv().is_ok() {}
+                applier.apply();
             }
         });
         if let Err(e) = spawned {
             eprintln!("starting the arrangement thread: {e}");
         }
+        let spawned = std::thread::Builder::new()
+            .name("sway-follow".into())
+            .spawn(move || follow::run(&follower));
+        if let Err(e) = spawned {
+            eprintln!("starting the sway follower thread: {e}");
+        }
+        me
     }
 
     pub fn update(&self, placements: Vec<Placement>) {
-        *self.0.lock().unwrap() = placements;
-        self.apply();
+        *self.placements.lock().unwrap() = placements;
+        let _ = self.reapply.send(());
     }
 
     fn apply(&self) {
-        let placements = self.0.lock().unwrap().clone();
+        let placements = self.placements.lock().unwrap().clone();
         let scanouts = Scanouts::read();
         for sock in sockets() {
             let moves = outputs(&sock).map(|o| layout::moves(&placements, &o, &scanouts)).unwrap_or_default();
@@ -151,7 +183,7 @@ impl Arrangement {
                 eprintln!("sway at {}: {}", sock.display(), moves.join(", "));
             }
             // sway drops a pointer's output when it reloads and does not say
-            // which pointers have one, so every pointer is mapped on every scan.
+            // which pointers have one, so every pointer is mapped every time.
             let mappings = inputs(&sock).map(|i| pointers::mappings(&i, &scanouts)).unwrap_or_default();
             let mappings: Vec<String> = mappings
                 .iter()
