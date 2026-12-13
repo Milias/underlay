@@ -9,7 +9,7 @@ applied to the base listed below.
 | [libkrun](#libkrun) | `stable-1.19.x` at `9624b41` (v1.19.8) | 28 | `vendor/build.sh`, with `git am` |
 | [virglrenderer](#virglrenderer) | `main` at `b3a13ac` | 3 | `vendor/build.sh`, with `git am` |
 | [Mesa](#mesa-kosmickrisp) | `mesa-26.3.1` | 13 | `vendor/build.sh`, with `git apply` |
-| [Linux](#linux-kernel) | Arch Linux ARM's `linux-aarch64` 7.3.8 | 7 | `guest/kernel/PKGBUILD` |
+| [Linux](#linux-kernel) | Arch Linux ARM's `linux-aarch64` 7.3.8 | 8 | `guest/kernel/PKGBUILD` |
 
 ## libkrun
 
@@ -165,6 +165,7 @@ Hypervisor.framework maps. Without it, `hv_vm_map` fails.
 | `0105` Additional scanout formats | The primary plane accepts ARGB8888, XBGR8888 and ABGR8888 in addition to XRGB8888, which allows direct scanout of a full-screen client's buffer | Always |
 | `0106` Blob sizes rounded up | A blob whose size is not a multiple of the host's alignment (the Mac's 16K pages) is rounded up instead of refused with `EINVAL`. Mesa aligns its requests since 26.2; a guest with an older Mesa, such as Debian 13, otherwise has no Vulkan. | Always |
 | `0107` Host-paced flip timestamps | Stamps the flip event at the guest fence callback instead of using the previous guest timer tick. | `virtio_gpu.host_vblank=1` |
+| `0108` Connector types | Reads each scanout's EDID before its connector is created, and creates the connector as DisplayPort, HDMI-A, HDMI-B or DVI-D by the interface the EDID reports, and eDP for a digital input with none. An analog EDID leaves it Virtual. | Always |
 
 Patches `0001` to `0005` in the same directory come from Arch Linux ARM's
 recipe and are not part of Underlay.
