@@ -37,22 +37,30 @@ enum Screens {
         (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
     }
 
+    /// The part of the screen Linux gets, in the Mac's arrangement (origin
+    /// top left, the main display's): a window in full screen stops below
+    /// the notch.
+    static func area(_ screen: NSScreen) -> CGRect {
+        let bounds = CGDisplayBounds(id(screen))
+        let notch = screen.safeAreaInsets.top
+        return CGRect(x: bounds.minX, y: bounds.minY + notch, width: bounds.width, height: bounds.height - notch)
+    }
+
     /// The screen's mode, with the monitor's EDID if one of `edids` is its.
-    /// A window in full screen stops below the notch, so the mode does too.
     static func mode(_ screen: NSScreen, edids: [Data]) -> ScreenMode {
         let scale = screen.backingScaleFactor
         let mm = CGDisplayScreenSize(id(screen))
-        return ScreenMode(width: Int(screen.frame.width * scale),
-                          height: Int((screen.frame.height - screen.safeAreaInsets.top) * scale),
+        let size = area(screen).size
+        return ScreenMode(width: Int(size.width * scale), height: Int(size.height * scale),
                           hz: max(screen.maximumFramesPerSecond, 60),
                           widthMM: Int(mm.width.rounded()), heightMM: Int(mm.height.rounded()),
                           edid: Edid.base(of: id(screen), among: edids))
     }
 
-    /// Where the screen is in the Mac's arrangement, whose origin is the
-    /// main display's, in the scanout's pixels.
+    /// Where the screen's area is in the Mac's arrangement, in the
+    /// scanout's pixels.
     static func placement(_ screen: NSScreen, scanout: Int) -> Proto.Placement {
-        let origin = CGDisplayBounds(id(screen)).origin
+        let origin = area(screen).origin
         let scale = screen.backingScaleFactor
         return Proto.Placement(scanout: UInt32(scanout), x: Int32((origin.x * scale).rounded()),
                                y: Int32((origin.y * scale).rounded()))
