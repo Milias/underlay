@@ -225,24 +225,20 @@ final class ScreenView: NSView {
 }
 
 final class ScreenWindow: NSWindow, NSWindowDelegate {
-    /// Over the menu bar, which a covering window hides, and so over every
-    /// panel and alert.
-    static let coveringLevel = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 1)
-
     let view: ScreenView
     /// The display the window shows the scanout on. `screen` cannot say:
     /// it is nil while the app is hidden.
     let display: CGDirectDisplayID
 
-    /// Covering windows take the whole panel, the rows beside the notch
-    /// included; macOS's own full screen stops below the notch. They sit
-    /// above the menu bar, which the app hides while it is active.
+    /// Covering windows go full screen, each on a Space of its own, which
+    /// macOS keeps below the notch; the guest's screen is that size.
     init(screen: NSScreen, input: InputTranslator, capture: PointerCapture, covering: Bool) {
         view = ScreenView(frame: NSRect(origin: .zero, size: screen.frame.size), input: input, capture: capture,
                           covering: covering)
         display = Screens.id(screen)
         super.init(contentRect: screen.frame,
-                   styleMask: covering ? [.borderless] : [.titled, .resizable, .closable, .miniaturizable],
+                   styleMask: covering ? [.titled, .resizable, .fullSizeContentView]
+                                       : [.titled, .resizable, .closable, .miniaturizable],
                    backing: .buffered, defer: false)
         isReleasedWhenClosed = false
         acceptsMouseMovedEvents = true
@@ -254,47 +250,64 @@ final class ScreenWindow: NSWindow, NSWindowDelegate {
         makeFirstResponder(view)
         delegate = self
         if covering {
-            level = Self.coveringLevel
-            // On the Space its display shows when it first shows there, and
-            // on that Space from then on (windowDidChangeOcclusionState).
-            collectionBehavior = [.fullScreenNone, .ignoresCycle, .stationary, .moveToActiveSpace]
-            hasShadow = false
-            cover(screen)
+            titleVisibility = .hidden
+            titlebarAppearsTransparent = true
+            collectionBehavior = [.fullScreenPrimary]
         }
     }
 
-    func cover(_ screen: NSScreen) {
-        setFrame(screen.frame, display: true)
+    /// Told when a transition into full screen has ended, or failed.
+    var fullScreenSettled: (ScreenWindow) -> Void = { _ in }
+
+    func windowDidEnterFullScreen(_ notification: Notification) { fullScreenSettled(self) }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { fullScreenSettled(self) }
+
+    /// While the guest is in front nothing of macOS shows: no Dock and no
+    /// menu bar. Mission Control still switches Spaces (KeyTap leaves it
+    /// Ctrl-Left and Ctrl-Right), and the app's own chords are the way out.
+    func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposed: NSApplication.PresentationOptions)
+        -> NSApplication.PresentationOptions {
+        [.fullScreen, .hideDock, .hideMenuBar]
     }
 
-    /// Joining the active Space, a window is moved onto the active display
-    /// too. A covering window goes back to its own.
-    func windowDidMove(_ notification: Notification) {
-        guard !styleMask.contains(.titled),
-              let screen = NSScreen.screens.first(where: { Screens.id($0) == display }), frame != screen.frame else { return }
-        cover(screen)
-    }
-
-    func windowDidChangeOcclusionState(_ notification: Notification) {
-        if occlusionState.contains(.visible), Spaces.steps(from: display, to: self) == 0 {
-            collectionBehavior.remove(.moveToActiveSpace)
-        }
+    /// A window ordered front comes up on the active display, wherever
+    /// it was put.
+    func backToDisplay() {
+        guard let screen = NSScreen.screens.first(where: { Screens.id($0) == display }) else { return }
+        setFrame(screen.frame, display: false)
     }
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
-
-    // Borderless windows are otherwise kept below the menu bar.
-    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
-        styleMask.contains(.titled) ? super.constrainFrameRect(frameRect, to: screen) : frameRect
-    }
 }
 
-extension NSAlert {
-    /// Runs the alert over the windows covering the screens, which would
-    /// otherwise hide it and take its clicks.
-    func runModalOverScreens() -> NSApplication.ModalResponse {
-        window.level = NSWindow.Level(rawValue: ScreenWindow.coveringLevel.rawValue + 1)
-        return runModal()
+/// Takes windows into full screen one after another: macOS can drop a
+/// transition that begins while another one runs.
+final class FullScreenQueue {
+    private var waiting: [ScreenWindow] = []
+    private var entering: ScreenWindow?
+
+    /// The windows that are on screen and not full screen yet.
+    func enter(_ windows: [ScreenWindow]) {
+        waiting += windows.filter { window in
+            window.isVisible && !window.styleMask.contains(.fullScreen) && window !== entering
+                && !waiting.contains { $0 === window }
+        }
+        next()
+    }
+
+    /// The window's transition is over, or the window is gone.
+    func forget(_ window: ScreenWindow) {
+        waiting.removeAll { $0 === window }
+        if entering === window { entering = nil }
+        next()
+    }
+
+    private func next() {
+        guard entering == nil, !waiting.isEmpty else { return }
+        let window = waiting.removeFirst()
+        entering = window
+        window.backToDisplay()
+        window.toggleFullScreen(nil)
     }
 }

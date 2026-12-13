@@ -87,6 +87,7 @@ final class App: NSObject, NSApplicationDelegate {
     /// The next return takes every display to the guest's Space (everyDisplayToGuest).
     var tripOnReturn = false
     var spaceTrip: SpaceTrip?
+    let fullScreen = FullScreenQueue()
     /// Where the Mac's arrangement puts each screen, as the guest was told.
     var placements: [Proto.Placement] = []
     var vm: Process?
@@ -200,13 +201,8 @@ final class App: NSObject, NSApplicationDelegate {
         }
 
         NSApp.setActivationPolicy(.regular)
-        if !options.windowed {
-            // Nothing of macOS shows while the guest is in front.
-            NSApp.presentationOptions = App.guestPresentation
-        }
-        if !options.background { NSApp.activate() }
+        if options.background { NSApp.hide(nil) } else { NSApp.activate() }
         syncScreens(initial: true)
-        if options.background { NSApp.hide(nil) }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in self?.syncScreens() }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
@@ -304,7 +300,6 @@ final class App: NSObject, NSApplicationDelegate {
         settings?.model.booted = bootedWith
         // underlayd's exit, not the socket closing, ends or restarts a boot.
         control.serve(onOpen: { [weak self] in
-            self?.sendNotches()
             if let self { sendPlacements(slots.current()) }
             self?.power.resend()
             self?.prefs.resend()
@@ -391,18 +386,6 @@ final class App: NSObject, NSApplicationDelegate {
         vm = p
     }
 
-    /// Tells the guest, through its agent, which part of each scanout the
-    /// notch hides. A window (development) shows no notch.
-    func sendNotches() {
-        let screens = slots.current()
-        for slot in 0..<Screens.count {
-            let n = options.windowed ? nil : screens[slot].flatMap(Screens.notch)
-            control.send(Proto.notch(scanout: UInt32(slot), x: UInt32(n?.x ?? 0), y: 0,
-                                     width: UInt32(n?.width ?? 0), height: UInt32(n?.height ?? 0)))
-            if let n { NSLog("Underlay: scanout %d notch %dx%d at %d", slot, n.width, n.height, n.x) }
-        }
-    }
-
     /// Tells the guest, through its agent, where the Mac's arrangement puts
     /// each present screen.
     func sendPlacements(_ screens: [Int: NSScreen]) {
@@ -428,9 +411,8 @@ final class App: NSObject, NSApplicationDelegate {
                     close(slot)
                 }
                 if let w = windows[slot] {
-                    // macOS moves screens when the arrangement changes.
-                    if modes[slot] != mode || (!options.windowed && w.frame != screen.frame) {
-                        w.cover(screen)
+                    if options.windowed, modes[slot] != mode {
+                        w.setFrame(screen.frame, display: true)
                     }
                     if modes[slot] != mode {
                         changes.append(state(slot, mode, on: true))
@@ -451,15 +433,9 @@ final class App: NSObject, NSApplicationDelegate {
         }
         if !changes.isEmpty {
             control.send(Proto.displays(changes))
-            sendNotches()
         }
         if arrangement(of: screens) != placements {
             sendPlacements(screens)
-        }
-        guard !away else {
-            // Screens that came while the settings show wait with the rest.
-            windows.values.forEach { $0.orderOut(nil) }
-            return
         }
         takeInput()
     }
@@ -605,6 +581,7 @@ final class App: NSObject, NSApplicationDelegate {
         }
         let win = ScreenWindow(screen: screen, input: input, capture: capture, covering: !options.windowed)
         let pacer = Pacer(scanout: UInt32(slot), view: win.view) { [weak self] in self?.control.send($0) }
+        win.fullScreenSettled = { [weak self] in self?.fullScreen.forget($0) }
         pacers[slot] = pacer
         display.setLayer(win.view.tiles, pacer: pacer, overlay: win.view.overlay, for: UInt32(slot))
         windows[slot] = win
@@ -612,7 +589,10 @@ final class App: NSObject, NSApplicationDelegate {
         showHUD(slot)
         // A screen that comes while macOS is in front waits for the guest's
         // return, which brings every window back (cameBack).
-        if !NSApp.isHidden { win.makeKeyAndOrderFront(nil) }
+        if !NSApp.isHidden {
+            win.makeKeyAndOrderFront(nil)
+            if !options.windowed { fullScreen.enter([win]) }
+        }
     }
 
     /// The stutter figures over a screen, as the "hud" default says.
@@ -625,7 +605,7 @@ final class App: NSObject, NSApplicationDelegate {
     func close(_ slot: Int) {
         display.setLayer(nil, for: UInt32(slot))
         pacers.removeValue(forKey: slot)?.stop()
-        windows[slot]?.close()
+        windows[slot].map { fullScreen.forget($0); $0.close() }
         windows[slot] = nil
     }
 
@@ -740,7 +720,7 @@ final class App: NSObject, NSApplicationDelegate {
             let alert = NSAlert()
             alert.messageText = "The guest is already running"
             alert.informativeText = "Another program is using the guest's disk. Quit it, then open Underlay again."
-            _ = alert.runModalOverScreens()
+            _ = alert.runModal()
         }
         vmGone()
     }
@@ -763,7 +743,6 @@ final class App: NSObject, NSApplicationDelegate {
         NSLog("Underlay: the guest stopped by itself (%@)", how)
         hideEscape()
         releasePointer()
-        NSApp.presentationOptions = []
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Linux stopped unexpectedly"
@@ -777,9 +756,8 @@ final class App: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: "Quit")
         if options.bundled { alert.addButton(withTitle: "Show Logs") }
         NSApp.activate()
-        switch alert.runModalOverScreens() {
+        switch alert.runModal() {
         case .alertFirstButtonReturn:
-            if !options.windowed, !away { NSApp.presentationOptions = App.guestPresentation }
             reboot()
         case .alertThirdButtonReturn:
             NSWorkspace.shared.activateFileViewerSelecting([Bundled.underlaydLog, Bundled.consoleLog])

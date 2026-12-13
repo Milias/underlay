@@ -41,11 +41,13 @@ enum Spaces {
     }
 
     /// How many Spaces right, or left when negative, `display` is from the
-    /// Space of `window`; nil when that Space is not one of the display's.
-    static func steps(from display: CGDirectDisplayID, to window: NSWindow) -> Int? {
+    /// Space `offset` Spaces right of the one of `window`; nil when that is
+    /// not one of the display's.
+    static func steps(from display: CGDirectDisplayID, to window: NSWindow, offset: Int = 0) -> Int? {
         guard let d = Spaces.display(display), let target = space(of: window),
-              let from = d.order.firstIndex(of: d.shown), let to = d.order.firstIndex(of: target) else { return nil }
-        return to - from
+              let from = d.order.firstIndex(of: d.shown), let to = d.order.firstIndex(of: target),
+              d.order.indices.contains(to + offset) else { return nil }
+        return to + offset - from
     }
 
     /// Mission Control's Ctrl-Right, or Ctrl-Left for negative `steps`, on
@@ -62,7 +64,8 @@ enum Spaces {
     }
 }
 
-/// Takes displays, one after another, to the Space of their guest window.
+/// Takes displays, one after another, to the Space of their guest window,
+/// or to the one `offset` Spaces right of it.
 /// Mission Control moves the display the cursor is on when it reads the
 /// keys, so each display waits for the one before it to arrive. It drops
 /// keys that come while a Space slides or while the chord that started the
@@ -72,6 +75,7 @@ final class SpaceTrip {
     private var waiting: [ScreenWindow]
     private var moving: ScreenWindow?
     private var tries = 0
+    private let offset: Int
     private let cursor = CGEvent(source: nil)?.location
     private var observer: NSObjectProtocol?
     private var timeout: Timer?
@@ -79,7 +83,10 @@ final class SpaceTrip {
     private static let triesPerDisplay = 3
     private static let chord: CGEventFlags = [.maskControl, .maskAlternate, .maskCommand]
 
-    init(windows: [ScreenWindow]) { waiting = windows }
+    init(windows: [ScreenWindow], offset: Int = 0) {
+        waiting = windows
+        self.offset = offset
+    }
 
     deinit { finish() }
 
@@ -103,13 +110,13 @@ final class SpaceTrip {
     /// moved it.
     private func next() {
         timeout?.invalidate()
-        if let moving, tries < Self.triesPerDisplay, let steps = Spaces.steps(from: moving.display, to: moving), steps != 0 {
+        if let moving, tries < Self.triesPerDisplay, let steps = Spaces.steps(from: moving.display, to: moving, offset: offset), steps != 0 {
             return send(steps)
         }
         moving = nil
         while !waiting.isEmpty {
             let window = waiting.removeFirst()
-            guard let steps = Spaces.steps(from: window.display, to: window), steps != 0 else { continue }
+            guard let steps = Spaces.steps(from: window.display, to: window, offset: offset), steps != 0 else { continue }
             moving = window
             tries = 0
             return send(steps)
@@ -128,7 +135,7 @@ final class SpaceTrip {
     }
 
     private func arrived() {
-        guard let moving, Spaces.steps(from: moving.display, to: moving) == 0 else { return }
+        guard let moving, Spaces.steps(from: moving.display, to: moving, offset: offset) == 0 else { return }
         next()
     }
 

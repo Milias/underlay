@@ -64,8 +64,8 @@ Mac are sent to the guest only when `mediaInLinux` is enabled.
 
 ## Requests the guest accepts from the host
 
-The host sends the guest power-off requests, the clock, the notch
-geometry, the battery state, the Mac's time zone and scrolling direction,
+The host sends the guest power-off requests, the clock, the battery
+state, the Mac's time zone and scrolling direction,
 the first account, and sleep notifications.
 
 The `underlay` command on the Mac runs commands in the guest as any of

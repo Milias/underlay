@@ -7,11 +7,6 @@ import AppKit
 import SwiftUI
 
 extension App: NSMenuDelegate {
-    /// While the guest is in front nothing of macOS shows: no Dock and no
-    /// menu bar. Mission Control still switches Spaces (KeyTap leaves it
-    /// Ctrl-Left and Ctrl-Right), and the app's own chords are the way out.
-    static let guestPresentation: NSApplication.PresentationOptions = [.hideDock, .hideMenuBar]
-
     func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = Brand.menuBarImage()
@@ -92,7 +87,7 @@ extension App: NSMenuDelegate {
         alert.informativeText = "\(Machines.current.name) shuts down first, then Underlay opens again on \(m.name)."
         alert.addButton(withTitle: "Open")
         alert.addButton(withTitle: "Cancel")
-        if alert.runModalOverScreens() == .alertFirstButtonReturn { open(machine: m) }
+        if alert.runModal() == .alertFirstButtonReturn { open(machine: m) }
     }
 
     /// Shuts the guest down and has the app open again on another machine.
@@ -176,14 +171,6 @@ extension App: NSMenuDelegate {
             windows.values.forEach { $0.view.input.releaseAll() }
             releasePointer()
             if settingsFromLinux { clipboard.leaving() }
-            windows.values.forEach { $0.orderOut(nil) }
-            NSApp.presentationOptions = []
-            if NSApp.isHidden {
-                // Unhiding brings back what was showing: put it away again
-                // before anything is drawn.
-                NSApp.unhideWithoutActivation()
-                windows.values.forEach { $0.orderOut(nil) }
-            }
         }
         installMainMenu(true)
         NSApp.activate(ignoringOtherApps: true)
@@ -202,23 +189,29 @@ extension App: NSMenuDelegate {
             away = false
             installMainMenu(false)
             guard !stopping || vm?.isRunning == true else { return }
-            NSApp.presentationOptions = App.guestPresentation
-            windows.values.forEach { $0.orderFront(nil) }
-            // Display links of windows that were off screen: new ones.
-            pacers.forEach { slot, pacer in windows[slot].map { pacer.attach(to: $0.view) } }
             if settingsFromLinux {
                 windows.values.first { $0.screen == NSScreen.main }?.makeKey()
                 NSApp.activate(ignoringOtherApps: true)
                 cameBack()
             } else {
-                NSApp.hide(nil)
+                leaveForMacOS()
             }
         }
     }
 
     /// Ctrl-Opt-Cmd-H: in front with the guest showing, to macOS; else to Linux.
     func toggleGuest() {
-        if NSApp.isActive, !away { hideEscape(); NSApp.hide(nil) } else { goToLinux() }
+        if NSApp.isActive, !away { hideEscape(); leaveForMacOS() } else { goToLinux() }
+    }
+
+    /// The app hides and every display goes to the Space before the guest's.
+    /// A full-screen Space stays on its display when its app hides. The next
+    /// return takes every display back.
+    func leaveForMacOS() {
+        NSApp.hide(nil)
+        tripOnReturn = true
+        spaceTrip = SpaceTrip(windows: Array(windows.values), offset: -1)
+        spaceTrip?.start()
     }
 
     /// Ctrl-Opt-Cmd-U: every display to the guest's Space, the guest in front.
@@ -263,6 +256,7 @@ extension App: NSMenuDelegate {
         // Unhiding brings back only the windows that showed when the app
         // hid, not those of screens that came meanwhile.
         windows.values.filter { !$0.isVisible }.forEach { $0.orderFront(nil) }
+        if !options.windowed { fullScreen.enter(Array(windows.values)) }
         if tripOnReturn {
             tripOnReturn = false
             everyDisplayToGuest()
@@ -284,7 +278,7 @@ extension App: NSMenuDelegate {
         sleep.manual = true
         control?.send(Proto.sleep())
         hideEscape()
-        if !away { NSApp.hide(nil) }
+        if !away { leaveForMacOS() }
     }
 
     /// Shuts the guest down and starts it again, with the settings as they

@@ -42,7 +42,7 @@ final class Remote {
             app.onboarding?.fill(name: w[1], password: w[2], desktop: w.count > 3 ? Desktop(name: w[3]) ?? .none : .none)
         case "settings": app.showSettings()
         case "linux": app.goToLinux()
-        case "mac": NSApp.hide(nil)
+        case "mac": app.leaveForMacOS()
         case "suspend": app.suspendGuest()
         case "restart": app.restartGuest()
         case "stop": app.stop()

@@ -160,22 +160,19 @@ The guest's cursor is a virtio-gpu cursor plane. `underlayd` forwards the
 cursor image and its position to the app, which draws it in its own
 layer. Moving the pointer does not make the guest render a frame.
 
-### The notch
+### Full screen and the notch
 
-The window covers the whole panel, including the area on either side of
-the MacBook's notch, so the guest has every pixel. The rectangle hidden
-by the notch is published by the agent on the system bus so that a
-desktop can keep it clear:
+Each window is a macOS full-screen window on a Space of its own, so Mission
+Control lists the guest's screens and Ctrl-Left and Ctrl-Right reach them
+like any full-screen app's. The window's presentation options hide the menu
+bar and the Dock. The app enters full screen one window after another, since
+macOS can drop a transition that starts while another runs. ⌃⌥⌘H hides the
+app and takes every display to the Space before the guest's, since a
+full-screen Space stays on its display when its app hides.
 
-```sh
-busctl get-property org.underlay.Host /org/underlay/Host org.underlay.Host1 Notches
-# a(uuuuu) 1 0 1327 0 370 64
-```
-
-Each entry is a scanout number followed by x, y, width and height in
-pixels. Scanout *n* is the output the guest names `Virtual-(n+1)`. The
-property emits `PropertiesChanged` when a display changes, and a display
-without a notch is omitted.
+On the built-in panel macOS's full screen stops below the notch, so the
+mode the guest is given is the panel without the rows beside the notch, and
+the guest renders it pixel for pixel. The host sends no notch.
 
 ### Several displays
 

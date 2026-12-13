@@ -38,10 +38,12 @@ enum Screens {
     }
 
     /// The screen's mode, with the monitor's EDID if one of `edids` is its.
+    /// A window in full screen stops below the notch, so the mode does too.
     static func mode(_ screen: NSScreen, edids: [Data]) -> ScreenMode {
         let scale = screen.backingScaleFactor
         let mm = CGDisplayScreenSize(id(screen))
-        return ScreenMode(width: Int(screen.frame.width * scale), height: Int(screen.frame.height * scale),
+        return ScreenMode(width: Int(screen.frame.width * scale),
+                          height: Int((screen.frame.height - screen.safeAreaInsets.top) * scale),
                           hz: max(screen.maximumFramesPerSecond, 60),
                           widthMM: Int(mm.width.rounded()), heightMM: Int(mm.height.rounded()),
                           edid: Edid.base(of: id(screen), among: edids))
@@ -54,23 +56,6 @@ enum Screens {
         let scale = screen.backingScaleFactor
         return Proto.Placement(scanout: UInt32(scanout), x: Int32((origin.x * scale).rounded()),
                                y: Int32((origin.y * scale).rounded()))
-    }
-
-    /// The camera housing at the top of a MacBook's panel, in the scanout's
-    /// pixels, origin top left: the gap between the two unobscured top
-    /// corners, as deep as the safe area's top inset. Nil for a screen
-    /// without one.
-    static func notch(_ screen: NSScreen) -> (x: Int, width: Int, height: Int)? {
-        let top = screen.safeAreaInsets.top
-        guard top > 0, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea else {
-            return nil
-        }
-        // The left area starts at the screen's left edge, so its width is
-        // where the notch starts, whatever coordinates the areas are in.
-        let scale = screen.backingScaleFactor
-        let width = screen.frame.width - left.width - right.width
-        guard width > 0 else { return nil }
-        return (Int((left.width * scale).rounded()), Int((width * scale).rounded()), Int((top * scale).rounded()))
     }
 
     fileprivate static func uuid(_ screen: NSScreen) -> String {
