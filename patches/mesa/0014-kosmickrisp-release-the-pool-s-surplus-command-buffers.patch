@@ -1,0 +1,31 @@
+Base: mesa-26.3.1 (fec8830) + 0009
+Generated-by: LLM
+
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_pool.c b/src/kosmickrisp/vulkan/kk_cmd_pool.c
+--- a/src/kosmickrisp/vulkan/kk_cmd_pool.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_pool.c
+@@ -120,6 +120,13 @@
+ kk_cmd_pool_return_cmd_buf(struct kk_cmd_pool *pool,
+                            mtl_command_buffer *cmd_buf)
+ {
++   if (util_dynarray_num_elements(&pool->metal.free_cmd_bufs,
++                                  mtl_command_buffer *) >=
++       KK_CMD_POOL_METAL_CMD_BUF_MAX) {
++      mtl_release(cmd_buf);
++      return;
++   }
++
+    util_dynarray_append(&pool->metal.free_cmd_bufs, cmd_buf);
+ }
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_pool.h b/src/kosmickrisp/vulkan/kk_cmd_pool.h
+--- a/src/kosmickrisp/vulkan/kk_cmd_pool.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_pool.h
+@@ -16,6 +16,7 @@
+ 
+ #define KK_CMD_BO_SIZE     (1024 * 128)
+ #define KK_CMD_POOL_BO_MAX 32
++#define KK_CMD_POOL_METAL_CMD_BUF_MAX 32
+ 
+ /* Recyclable command buffer BO, used for both push buffers and upload */
+ struct kk_cmd_bo {
