@@ -272,6 +272,10 @@ fn main() -> Result<()> {
             "krun_set_vm_config",
             krun::krun_set_vm_config(ctx, args.cpus, args.memory),
         )?;
+        k(
+            "krun_set_balloon_free_page_reporting_mode",
+            krun::krun_set_balloon_free_page_reporting_mode(ctx, krun::FREE_PAGE_REPORTING_MODE_REPLACE),
+        )?;
         let flags = krun::VIRGLRENDERER_VENUS
             | krun::VIRGLRENDERER_NO_VIRGL
             | krun::VIRGLRENDERER_RENDER_SERVER

@@ -13,6 +13,8 @@ pub const VIRGLRENDERER_RENDER_SERVER: u32 = 1 << 9;
 
 pub const KERNEL_FORMAT_RAW: u32 = 0;
 
+pub const FREE_PAGE_REPORTING_MODE_REPLACE: u32 = 1;
+
 pub const NET_FLAG_VFKIT: u32 = 1 << 0;
 pub const COMPAT_NET_FEATURES: u32 =
     (1 << 0) | (1 << 1) | (1 << 7) | (1 << 8) | (1 << 10) | (1 << 11) | (1 << 12) | (1 << 14);
@@ -182,6 +184,7 @@ unsafe extern "C" {
     pub fn krun_set_log_level(level: u32) -> i32;
     pub fn krun_create_ctx() -> i32;
     pub fn krun_set_vm_config(ctx: u32, vcpus: u8, ram_mib: u32) -> i32;
+    pub fn krun_set_balloon_free_page_reporting_mode(ctx: u32, mode: u32) -> i32;
     pub fn krun_set_gpu_options2(ctx: u32, virgl_flags: u32, shm_size: u64) -> i32;
     pub fn krun_add_display(ctx: u32, width: u32, height: u32) -> i32;
     pub fn krun_display_set_refresh_rate(ctx: u32, display: u32, hz: u32) -> i32;
