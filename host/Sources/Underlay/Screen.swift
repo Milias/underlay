@@ -121,8 +121,11 @@ final class ScreenView: NSView {
             if NSCursor.current != blank { blank.set() }
             capture.moved(e, scale: Double(window?.backingScaleFactor ?? 2))
         } else {
-            // A drag's events come to the window it began in, wherever the mouse is.
-            (ScreenView.under(NSEvent.mouseLocation) ?? self).follow(NSEvent.mouseLocation)
+            // A drag's events come to the window it began in, wherever the
+            // mouse is. So do the key window's moves, but outside every
+            // screen those are macOS's, its cursor included.
+            let drag = e.type != .mouseMoved
+            (ScreenView.under(NSEvent.mouseLocation) ?? (drag ? self : nil))?.follow(NSEvent.mouseLocation)
         }
     }
 
