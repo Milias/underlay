@@ -11,20 +11,16 @@ from its own display: the guest draws its next frame just after the
 host's vsync, rather than on a guest timer that drifts against it and
 puts frames in the same host refresh, or none.
 
-Each output fences on a context of its own: a fence signals every older
-fence of its context, so outputs sharing one would release each other's
-held flushes ahead of their vsync.
-
 Off by default. A host that signals flush fences as soon as the flush is
 processed would let the guest draw as fast as it can.
 ---
- drivers/gpu/drm/virtio/virtgpu_display.c | 30 ++++++++++++++++++++
- drivers/gpu/drm/virtio/virtgpu_drv.h     |  8 ++++++
- drivers/gpu/drm/virtio/virtgpu_plane.c   | 47 ++++++++++++++++++++++++++++++--
- 3 files changed, 82 insertions(+), 3 deletions(-)
+ drivers/gpu/drm/virtio/virtgpu_display.c | 29 ++++++++++++++++++
+ drivers/gpu/drm/virtio/virtgpu_drv.h     |  7 +++++
+ drivers/gpu/drm/virtio/virtgpu_plane.c   | 38 ++++++++++++++++++++++--
+ 3 files changed, 71 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/gpu/drm/virtio/virtgpu_display.c b/drivers/gpu/drm/virtio/virtgpu_display.c
-index a1a875a..c739a0e 100644
+index a1a875a..d10ced8 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_display.c
 +++ b/drivers/gpu/drm/virtio/virtgpu_display.c
 @@ -125,6 +125,20 @@ static int virtio_gpu_crtc_atomic_check(struct drm_crtc *crtc,
@@ -77,25 +73,16 @@ index a1a875a..c739a0e 100644
  
  	if (event) {
  		if (drm_crtc_vblank_get(crtc) == 0)
-@@ -282,6 +311,7 @@ static int vgdev_output_init(struct virtio_gpu_device *vgdev, int index)
- 	int ret;
- 
- 	output->index = index;
-+	output->present_context = dma_fence_context_alloc(1);
- 	if (index == 0) {
- 		output->info.enabled = cpu_to_le32(true);
- 		output->info.r.width = cpu_to_le32(XRES_DEF);
 diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.h b/drivers/gpu/drm/virtio/virtgpu_drv.h
-index f3bbbe4..47e7e7b 100644
+index f3bbbe4..1daa3c4 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_drv.h
 +++ b/drivers/gpu/drm/virtio/virtgpu_drv.h
-@@ -214,7 +214,14 @@ struct virtio_gpu_output {
+@@ -214,7 +214,13 @@ struct virtio_gpu_output {
  	int cur_x;
  	int cur_y;
  	bool needs_modeset;
 +	/* host_vblank: the flush fence of this commit, and its page flip event */
 +	struct dma_fence *present_fence;
-+	u64 present_context;
 +	struct dma_fence_cb present_cb;
 +	struct drm_pending_vblank_event *present_event;
  };
@@ -104,7 +91,7 @@ index f3bbbe4..47e7e7b 100644
  #define drm_crtc_to_virtio_gpu_output(x) \
  	container_of(x, struct virtio_gpu_output, crtc)
  
-@@ -228,6 +235,7 @@ struct virtio_gpu_framebuffer {
+@@ -228,6 +234,7 @@ struct virtio_gpu_framebuffer {
  struct virtio_gpu_plane_state {
  	struct drm_plane_state base;
  	struct virtio_gpu_fence *fence;
@@ -113,7 +100,7 @@ index f3bbbe4..47e7e7b 100644
  #define to_virtio_gpu_plane_state(x) \
  	container_of(x, struct virtio_gpu_plane_state, base)
 diff --git a/drivers/gpu/drm/virtio/virtgpu_plane.c b/drivers/gpu/drm/virtio/virtgpu_plane.c
-index 640815a..cbd3845 100644
+index 640815a..75080ee 100644
 --- a/drivers/gpu/drm/virtio/virtgpu_plane.c
 +++ b/drivers/gpu/drm/virtio/virtgpu_plane.c
 @@ -35,6 +35,16 @@
@@ -151,7 +138,7 @@ index 640815a..cbd3845 100644
  	} else {
  		virtio_gpu_cmd_resource_flush(vgdev, bo->hw_res_handle, x, y,
  					      width, height, NULL, NULL);
-@@ -367,10 +384,34 @@ static int virtio_gpu_plane_prepare_fb(struct drm_plane *plane,
+@@ -367,10 +384,25 @@ static int virtio_gpu_plane_prepare_fb(struct drm_plane *plane,
  
  	drm_gem_plane_helper_prepare_fb(plane, new_state);
  
@@ -161,22 +148,13 @@ index 640815a..cbd3845 100644
  
  	obj = new_state->fb->obj[0];
 +	if (virtio_gpu_host_vblank && plane->type == DRM_PLANE_TYPE_PRIMARY &&
-+	    new_state->crtc && (bo->host3d_blob || bo->guest_blob) &&
-+	    !bo->dumb && !drm_gem_is_imported(obj)) {
-+		struct virtio_gpu_output *output =
-+			drm_crtc_to_virtio_gpu_output(new_state->crtc);
-+
-+		/*
-+		 * A fence signals every older fence of its context. The host
-+		 * holds each output flush until its own vsync, so outputs that
-+		 * shared a context would release each other early.
-+		 */
++	    (bo->host3d_blob || bo->guest_blob) && !bo->dumb &&
++	    !drm_gem_is_imported(obj)) {
 +		vgplane_st->fence = virtio_gpu_fence_alloc(vgdev,
-+						     output->present_context,
++						     vgdev->fence_drv.context,
 +						     0);
 +		if (!vgplane_st->fence)
 +			return -ENOMEM;
-+		vgplane_st->fence->emit_fence_info = false;
 +		vgplane_st->host_vblank = true;
 +		return 0;
 +	}
