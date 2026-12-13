@@ -631,9 +631,6 @@ impl Display {
     /// True when the frame's flush should wait for the app to show it.
     fn present_blob(&mut self, id: u32, b: &krun_display_blob, damage: Option<&krun_rect>) -> Result<bool, i32> {
         let flush_ns = now_ns();
-        if let Some(presents) = self.presents {
-            presents.flushed(id);
-        }
         let source = self.blob_texture(b)?;
         // A blit copies bytes; channels in another order need a shader.
         let convert = match source.pixelFormat() {
@@ -697,7 +694,7 @@ impl Display {
         }
         match (self.publish(id, index, flush_ns, changed), self.presents) {
             (Some(seq), Some(p)) => {
-                p.pending(id, seq, flush_ns);
+                p.pending(id, seq);
                 Ok(true)
             }
             _ => Ok(false),
