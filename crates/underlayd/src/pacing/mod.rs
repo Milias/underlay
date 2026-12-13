@@ -116,19 +116,19 @@ struct Counts {
 }
 
 fn older_held(scanouts: &[Scanout], order: u64) -> bool {
-    scanouts.iter().any(|s| s.pending.is_some_and(|p| p.order < order))
+    scanouts.iter().any(|scanout| scanout.pending.is_some_and(|held| held.order < order))
 }
 
 impl Counts {
-    fn released(&mut self, overtook: bool, p: Pending, now: u64) {
-        let w = &mut self.window;
-        w.released += 1;
-        w.overtaking += u32::from(overtook);
-        w.hold.push(Duration::from_nanos(now.saturating_sub(p.held_ns)));
-        if p.timed {
-            w.timer_late.push(Duration::from_nanos(now.saturating_sub(p.release_ns)));
+    fn released(&mut self, overtook: bool, pending: Pending, now: u64) {
+        let window = &mut self.window;
+        window.released += 1;
+        window.overtaking += u32::from(overtook);
+        window.hold.push(Duration::from_nanos(now.saturating_sub(pending.held_ns)));
+        if pending.timed {
+            window.timer_late.push(Duration::from_nanos(now.saturating_sub(pending.release_ns)));
         }
-        w.log_when_full();
+        window.log_when_full();
     }
 }
 
@@ -179,6 +179,16 @@ impl Presents {
         self.wake_rx.as_raw_fd()
     }
 
+    /// A flush of `scanout` reached `present_blob`, whatever became of it.
+    pub fn flushed(&self, scanout: u32) {
+        let mut guard = self.scanouts.lock().unwrap();
+        let window = &mut guard.1.window;
+        if let Some(count) = window.flushes.get_mut(scanout as usize) {
+            *count += 1;
+        }
+        window.log_when_full();
+    }
+
     /// Frame `seq` of `scanout` went to the app; its flush waits for it.
     pub fn pending(&self, scanout: u32, seq: u64, flush_ns: u64) {
         let now = now_ns();
@@ -188,6 +198,7 @@ impl Presents {
             return;
         };
         counts.held += 1;
+        counts.window.held[scanout as usize] += 1;
         counts.window.blit.push(Duration::from_nanos(now.saturating_sub(flush_ns)));
         let pending = match s.vsync {
             Some((v, p)) if now.saturating_sub(v) < TIMELINE_FRESH_NS => Pending {
