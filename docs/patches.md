@@ -9,7 +9,7 @@ applied to the base listed below.
 | [libkrun](#libkrun) | `stable-1.19.x` at `9624b41` (v1.19.8) | 18 | `vendor/build.sh`, with `git am` |
 | [virglrenderer](#virglrenderer) | `main` at `b3a13ac` | 1 | `vendor/build.sh`, with `git am` |
 | [Mesa](#mesa-kosmickrisp) | `mesa-26.3.1` | 9 | `vendor/build.sh`, with `git apply` |
-| [Linux](#linux-kernel) | Arch Linux ARM's `linux-aarch64` 7.3.8 | 5 | `guest/kernel/PKGBUILD` |
+| [Linux](#linux-kernel) | Arch Linux ARM's `linux-aarch64` 7.3.8 | 6 | `guest/kernel/PKGBUILD` |
 
 ## libkrun
 
@@ -133,6 +133,7 @@ Hypervisor.framework maps. Without it, `hv_vm_map` fails.
 | `0103` Power supplies | Adds the `underlay_power` module: a mains supply `AC` and a battery `BAT0` whose state root writes through sysfs | Module load |
 | `0104` Damage across page flips | Recomputes `ignore_damage_clips` on each plane check. Previously it stayed set after the first flip, so every flush covered the whole plane. | Always |
 | `0105` Additional scanout formats | The primary plane accepts ARGB8888, XBGR8888 and ABGR8888 in addition to XRGB8888, which allows direct scanout of a full-screen client's buffer | Always |
+| `0106` Connector types | Reads each scanout's EDID before its connector is created, and creates the connector as DisplayPort, HDMI-A, HDMI-B or DVI-D by the interface the EDID reports, and eDP for a digital input with none. An analog EDID leaves it Virtual. | Always |
 
 Patches `0001` to `0005` in the same directory come from Arch Linux ARM's
 recipe and are not part of Underlay.

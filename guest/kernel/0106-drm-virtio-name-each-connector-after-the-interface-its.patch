@@ -1,0 +1,153 @@
+From: seg6 <hi@seg6.space>
+Date: Sun, 13 Dec 2026 14:00:00 +0100
+Subject: [PATCH] drm/virtio: name each connector after the interface its EDID reports
+
+Every connector is created as DRM_MODE_CONNECTOR_VIRTUAL, so a
+compositor names the outputs Virtual-1, Virtual-2 and so on, whatever
+the monitors on them are, and configurations written for the names of
+real connectors do not apply.
+
+A connector's type is fixed when it is created, and the EDIDs come from
+the host after the device is ready, which used to follow the creation of
+the connectors. The device now becomes ready first and the connectors
+are created once the host has answered each scanout's EDID. A display
+change that arrives before the connectors exist is dropped, as the
+display info read afterwards is newer.
+
+The type comes from the video input definition, byte 20 of the EDID:
+digital with the DisplayPort interface is DisplayPort, with HDMI-a or
+HDMI-b the same HDMI connector, with DVI is DVI-D, and digital with no
+interface defined, which is what a panel without a connector reports,
+is eDP. Underlay's host marks the built-in panel that way, as that panel has
+no interface of its own. An analog or unreadable EDID, and a host that does
+not answer, leave the connector Virtual.
+---
+ drivers/gpu/drm/virtio/virtgpu_display.c |  2 +-
+ drivers/gpu/drm/virtio/virtgpu_drv.h     |  2 ++
+ drivers/gpu/drm/virtio/virtgpu_kms.c     | 30 +++++++++++++++++++++++++++---
+ drivers/gpu/drm/virtio/virtgpu_vq.c      | 29 +++++++++++++++++++++++++++++
+ 4 files changed, 59 insertions(+), 4 deletions(-)
+diff --git a/drivers/gpu/drm/virtio/virtgpu_display.c b/drivers/gpu/drm/virtio/virtgpu_display.c
+--- a/drivers/gpu/drm/virtio/virtgpu_display.c
++++ b/drivers/gpu/drm/virtio/virtgpu_display.c
+@@ -330,7 +330,7 @@ static int vgdev_output_init(struct virtio_gpu_device *vgdev, int index)
+ 	drm_crtc_helper_add(crtc, &virtio_gpu_crtc_helper_funcs);
+ 
+ 	drm_connector_init(dev, connector, &virtio_gpu_connector_funcs,
+-			   DRM_MODE_CONNECTOR_VIRTUAL);
++			   output->connector_type ?: DRM_MODE_CONNECTOR_VIRTUAL);
+ 	drm_connector_helper_add(connector, &virtio_gpu_conn_helper_funcs);
+ 	if (vgdev->has_edid)
+ 		drm_connector_attach_edid_property(connector);
+diff --git a/drivers/gpu/drm/virtio/virtgpu_drv.h b/drivers/gpu/drm/virtio/virtgpu_drv.h
+--- a/drivers/gpu/drm/virtio/virtgpu_drv.h
++++ b/drivers/gpu/drm/virtio/virtgpu_drv.h
+@@ -205,6 +205,8 @@ struct virtio_gpu_vbuffer {
+ 
+ struct virtio_gpu_output {
+ 	int index;
++	/* Unknown (0) until the host has answered the scanout's EDID. */
++	unsigned int connector_type;
+ 	struct drm_crtc crtc;
+ 	struct drm_connector conn;
+ 	struct drm_encoder enc;
+diff --git a/drivers/gpu/drm/virtio/virtgpu_kms.c b/drivers/gpu/drm/virtio/virtgpu_kms.c
+--- a/drivers/gpu/drm/virtio/virtgpu_kms.c
++++ b/drivers/gpu/drm/virtio/virtgpu_kms.c
+@@ -61,6 +61,16 @@ static void virtio_gpu_config_changed_work_func(struct work_struct *work)
+ 			 events_clear, &events_clear);
+ }
+ 
++static bool virtio_gpu_connector_types_known(struct virtio_gpu_device *vgdev)
++{
++	int i;
++
++	for (i = 0; i < vgdev->num_scanouts; i++)
++		if (!vgdev->outputs[i].connector_type)
++			return false;
++	return true;
++}
++
+ static void virtio_gpu_init_vq(struct virtio_gpu_queue *vgvq,
+ 			       void (*work_func)(struct work_struct *work))
+ {
+@@ -289,13 +299,27 @@ int virtio_gpu_init(struct virtio_device *vdev, struct drm_device *dev)
+ 			num_capsets, &num_capsets);
+ 	DRM_INFO("number of cap sets: %d\n", num_capsets);
+ 
++	/*
++	 * A connector's type is fixed when it is created, so the host's EDIDs
++	 * are read first. A display change that comes before the modeset is set
++	 * up is dropped: the display info read below is newer.
++	 */
++	disable_work(&vgdev->config_changed_work);
++	virtio_device_ready(vgdev->vdev);
++	if (vgdev->has_edid) {
++		virtio_gpu_cmd_get_edids(vgdev);
++		virtio_gpu_notify(vgdev);
++		wait_event_timeout(vgdev->resp_wq,
++				   virtio_gpu_connector_types_known(vgdev),
++				   5 * HZ);
++	}
++
+ 	ret = virtio_gpu_modeset_init(vgdev);
+ 	if (ret) {
+ 		DRM_ERROR("modeset init failed\n");
+-		goto err_scanouts;
++		goto err_reset_device;
+ 	}
+-
+-	virtio_device_ready(vgdev->vdev);
++	enable_work(&vgdev->config_changed_work);
+ 
+ 	if (num_capsets)
+ 		virtio_gpu_get_capsets(vgdev, num_capsets);
+diff --git a/drivers/gpu/drm/virtio/virtgpu_vq.c b/drivers/gpu/drm/virtio/virtgpu_vq.c
+--- a/drivers/gpu/drm/virtio/virtgpu_vq.c
++++ b/drivers/gpu/drm/virtio/virtgpu_vq.c
+@@ -983,6 +983,29 @@ static int virtio_get_edid_block(void *data, u8 *buf,
+ 	return 0;
+ }
+ 
++static unsigned int virtio_gpu_connector_type(const struct virtio_gpu_resp_edid *resp)
++{
++	u8 input = resp->edid[0x14];
++
++	if (le32_to_cpu(resp->size) < EDID_LENGTH || !(input & DRM_EDID_INPUT_DIGITAL))
++		return DRM_MODE_CONNECTOR_VIRTUAL;
++
++	switch (input & DRM_EDID_DIGITAL_TYPE_MASK) {
++	case DRM_EDID_DIGITAL_TYPE_DP:
++		return DRM_MODE_CONNECTOR_DisplayPort;
++	case DRM_EDID_DIGITAL_TYPE_HDMI_A:
++		return DRM_MODE_CONNECTOR_HDMIA;
++	case DRM_EDID_DIGITAL_TYPE_HDMI_B:
++		return DRM_MODE_CONNECTOR_HDMIB;
++	case DRM_EDID_DIGITAL_TYPE_DVI:
++		return DRM_MODE_CONNECTOR_DVID;
++	case DRM_EDID_DIGITAL_TYPE_UNDEF:
++		return DRM_MODE_CONNECTOR_eDP;
++	default:
++		return DRM_MODE_CONNECTOR_VIRTUAL;
++	}
++}
++
+ static void virtio_gpu_cmd_get_edid_cb(struct virtio_gpu_device *vgdev,
+ 				       struct virtio_gpu_vbuffer *vbuf)
+ {
+@@ -998,6 +1021,12 @@ static void virtio_gpu_cmd_get_edid_cb(struct virtio_gpu_device *vgdev,
+ 		return;
+ 	output = vgdev->outputs + scanout;
+ 
++	if (!output->conn.dev) {
++		output->connector_type = virtio_gpu_connector_type(resp);
++		wake_up(&vgdev->resp_wq);
++		return;
++	}
++
+ 	new_edid = drm_edid_read_custom(&output->conn, virtio_get_edid_block, resp);
+ 	drm_edid_connector_update(&output->conn, new_edid);
+ 
+-- 
+2.47.0
+
