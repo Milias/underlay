@@ -91,10 +91,20 @@ final class ScreenView: NSView {
 
     override func cursorUpdate(with event: NSEvent) { shownCursor.set() }
 
+    /// A cursor set by the frontmost app stays until that app sets another:
+    /// macOS asks no one while the pointer is over another app's window,
+    /// the menu bar or the Dock, so the blank cursor would stay until a click.
+    override func mouseExited(with event: NSEvent) { giveCursorBackIfOutside() }
+
+    private func giveCursorBackIfOutside() {
+        guard !capture.on, ScreenView.under(NSEvent.mouseLocation) == nil else { return }
+        NSCursor.arrow.set()
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .activeAlways, .inVisibleRect, .cursorUpdate], owner: self))
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect, .cursorUpdate], owner: self))
     }
 
     override func layout() {
@@ -149,7 +159,10 @@ final class ScreenView: NSView {
     override func rightMouseDragged(with e: NSEvent) { move(e) }
     override func otherMouseDragged(with e: NSEvent) { move(e) }
     override func mouseDown(with e: NSEvent) { button(e, down: true) }
-    override func mouseUp(with e: NSEvent) { button(e, down: false) }
+    override func mouseUp(with e: NSEvent) {
+        button(e, down: false)
+        giveCursorBackIfOutside()
+    }
     override func rightMouseDown(with e: NSEvent) { button(e, down: true) }
     override func rightMouseUp(with e: NSEvent) { button(e, down: false) }
     override func otherMouseDown(with e: NSEvent) { button(e, down: true) }
