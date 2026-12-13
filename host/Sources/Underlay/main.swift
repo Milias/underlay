@@ -214,20 +214,19 @@ final class App: NSObject, NSApplicationDelegate {
         // A monitor's EDID can reach the registry after its screen reaches AppKit.
         edidWatch = Edid.watch { [weak self] in self?.syncScreens() }
 
+        WindowServer.setCursorFromBehind()
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             self?.chord(e) == true ? nil : e
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             self?.windows.values.forEach { $0.view.input.releaseAll() }
-            self?.showGuestCursors()
             self?.hideEscape()
             self?.releasePointer()
             if self?.away == false { self?.clipboard.leaving() }
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
                                                object: nil, queue: .main) { [weak self] _ in
-            self?.showGuestCursors()
             self?.cameBack()
         }
         // The guest's counter stopped while the Mac slept; its agent sets
@@ -609,18 +608,11 @@ final class App: NSObject, NSApplicationDelegate {
         pacers[slot] = pacer
         display.setLayer(win.view.tiles, pacer: pacer, overlay: win.view.overlay, for: UInt32(slot))
         windows[slot] = win
-        showGuestCursors()
+        win.view.refreshCursor()
         showHUD(slot)
         // A screen that comes while macOS is in front waits for the guest's
         // return, which brings every window back (cameBack).
         if !NSApp.isHidden { win.makeKeyAndOrderFront(nil) }
-    }
-
-    /// The guest's cursor shows on covering windows while the app is in
-    /// front. Behind, macOS keeps its own cursor over them, and the two
-    /// would show together.
-    func showGuestCursors() {
-        windows.values.forEach { $0.view.overlay.show($0.view.covering && NSApp.isActive) }
     }
 
     /// The stutter figures over a screen, as the "hud" default says.

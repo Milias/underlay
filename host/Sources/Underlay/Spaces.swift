@@ -7,17 +7,11 @@ import AppKit
 struct SpaceID: Hashable { let raw: Int }
 
 enum Spaces {
-    private typealias Connection = @convention(c) () -> Int32
     private typealias ManagedSpaces = @convention(c) (Int32) -> Unmanaged<CFArray>?
     private typealias SpacesForWindows = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
 
-    private static let coreGraphics = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_NOW)
-    private static func symbol<T>(_ name: String, as _: T.Type) -> T? {
-        dlsym(coreGraphics, name).map { unsafeBitCast($0, to: T.self) }
-    }
-    private static let connection = symbol("CGSMainConnectionID", as: Connection.self)?()
-    private static let managedSpaces = symbol("CGSCopyManagedDisplaySpaces", as: ManagedSpaces.self)
-    private static let spacesForWindows = symbol("CGSCopySpacesForWindows", as: SpacesForWindows.self)
+    private static let managedSpaces = WindowServer.symbol("CGSCopyManagedDisplaySpaces", as: ManagedSpaces.self)
+    private static let spacesForWindows = WindowServer.symbol("CGSCopySpacesForWindows", as: SpacesForWindows.self)
     private static let allSpaces: Int32 = 7
 
     struct Display {
@@ -30,7 +24,7 @@ enum Spaces {
     }
 
     static func display(_ id: CGDirectDisplayID) -> Display? {
-        guard let connection, let managedSpaces, let uuid = uuid(id),
+        guard let connection = WindowServer.connection, let managedSpaces, let uuid = uuid(id),
               let all = managedSpaces(connection)?.takeRetainedValue() as? [[String: Any]],
               let d = all.first(where: { ($0["Display Identifier"] as? String) == uuid }),
               let shown = (d["Current Space"] as? [String: Any])?["ManagedSpaceID"] as? Int,
@@ -40,7 +34,7 @@ enum Spaces {
     }
 
     static func space(of window: NSWindow) -> SpaceID? {
-        guard let connection, let spacesForWindows,
+        guard let connection = WindowServer.connection, let spacesForWindows,
               let spaces = spacesForWindows(connection, allSpaces, [window.windowNumber] as CFArray)?
                   .takeRetainedValue() as? [Int] else { return nil }
         return spaces.first.map(SpaceID.init)

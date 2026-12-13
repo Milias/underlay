@@ -74,6 +74,7 @@ final class ScreenView: NSView {
     /// short and the parked cursor would show.
     func refreshCursor() {
         window?.invalidateCursorRects(for: self)
+        overlay.show(covering && guestHasPointer)
         // The parked cursor does not move, so no cursor update would come.
         if capture.on {
             blank.set()
@@ -91,14 +92,49 @@ final class ScreenView: NSView {
 
     override func cursorUpdate(with event: NSEvent) { shownCursor.set() }
 
+    /// The guest's cursor shows while the guest holds the pointer or the
+    /// pointer is on one of its screens; elsewhere macOS's cursor is the one.
+    private var guestHasPointer: Bool { capture.on || ScreenView.under(NSEvent.mouseLocation) != nil }
+
+    /// Coming from another app's window, the cursor is that app's, which
+    /// `NSCursor.current` does not know.
+    override func mouseEntered(with event: NSEvent) {
+        ScreenView.refreshEvery()
+        if !capture.on { shownCursor.set() }
+    }
+
     /// A cursor set by the frontmost app stays until that app sets another:
     /// macOS asks no one while the pointer is over another app's window,
     /// the menu bar or the Dock, so the blank cursor would stay until a click.
-    override func mouseExited(with event: NSEvent) { giveCursorBackIfOutside() }
+    override func mouseExited(with event: NSEvent) {
+        ScreenView.refreshEvery()
+        giveCursorBackIfOutside()
+    }
+
+    private static func refreshEvery() {
+        NSApp.windows.compactMap { $0 as? ScreenWindow }.forEach { $0.view.refreshCursor() }
+    }
 
     private func giveCursorBackIfOutside() {
         guard !capture.on, ScreenView.under(NSEvent.mouseLocation) == nil else { return }
+        // A window of the app in front sets that app's cursor itself, and
+        // the arrow would come over it.
+        if !NSApp.isActive, ScreenView.frontAppOwnsWindowUnderPointer() { return }
         NSCursor.arrow.set()
+    }
+
+    private static func frontAppOwnsWindowUnderPointer() -> Bool {
+        guard let front = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let pointer = CGEvent(source: nil)?.location,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                       kCGNullWindowID) as? [[String: Any]] else { return false }
+        let top = windows.first { window in
+            guard (window[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: bounds) else { return false }
+            return rect.contains(pointer)
+        }
+        return top?[kCGWindowOwnerPID as String] as? pid_t == front
     }
 
     override func updateTrackingAreas() {
@@ -138,8 +174,12 @@ final class ScreenView: NSView {
     /// The guest's pointer to where the Mac's cursor is, wearing the guest's cursor.
     private func follow(_ point: NSPoint) {
         guard let window else { return }
-        input.move(to: convert(window.convertPoint(fromScreen: point), from: nil), in: bounds)
-        if NSCursor.current != shownCursor { shownCursor.set() }
+        let local = convert(window.convertPoint(fromScreen: point), from: nil)
+        input.move(to: local, in: bounds)
+        // Past the screen's edge a drag goes on in the guest, its pointer
+        // held at the edge, and macOS's cursor shows where the mouse is.
+        let wanted = bounds.contains(local) ? shownCursor : NSCursor.arrow
+        if NSCursor.current != wanted { wanted.set() }
     }
 
     private func button(_ e: NSEvent, down: Bool) {
@@ -162,10 +202,7 @@ final class ScreenView: NSView {
     override func rightMouseDragged(with e: NSEvent) { move(e) }
     override func otherMouseDragged(with e: NSEvent) { move(e) }
     override func mouseDown(with e: NSEvent) { button(e, down: true) }
-    override func mouseUp(with e: NSEvent) {
-        button(e, down: false)
-        giveCursorBackIfOutside()
-    }
+    override func mouseUp(with e: NSEvent) { button(e, down: false) }
     override func rightMouseDown(with e: NSEvent) { button(e, down: true) }
     override func rightMouseUp(with e: NSEvent) { button(e, down: false) }
     override func otherMouseDown(with e: NSEvent) { button(e, down: true) }
