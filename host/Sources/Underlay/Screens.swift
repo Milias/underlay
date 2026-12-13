@@ -30,7 +30,7 @@ enum Screens {
     static let firstExternal = 1
     /// What the built-in panel is assumed to be when it is not online at
     /// launch (lid closed): the 14-inch panel. Corrected when it appears.
-    static let builtInFallback = ScreenMode(width: 3024, height: 1964, hz: 120, widthMM: 0, heightMM: 0, edid: nil)
+    static let builtInFallback = ScreenMode(width: 3024, height: 1964, hz: 120, widthMM: 0, heightMM: 0, edid: Edid.builtInPanel)
     static let externalFallback = ScreenMode(width: 2560, height: 1440, hz: 120, widthMM: 0, heightMM: 0, edid: nil)
 
     static func id(_ screen: NSScreen) -> CGDirectDisplayID {

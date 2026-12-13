@@ -1,11 +1,32 @@
 // The EDIDs of the Mac's monitors, which the IORegistry holds, so that the
-// guest shows a screen as the monitor it is. The built-in panel has none.
+// guest shows a screen as the monitor it is. The built-in panel has none, and
+// is shown as `builtInPanel`.
 import AppKit
 import IOKit
 
 enum Edid {
     static let baseLength = 128
     private static let header: [UInt8] = [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]
+
+    /// What the guest is shown of the built-in panel, as macOS has no EDID
+    /// for it: made by Apple, named as macOS names it, and a digital input
+    /// that names no interface, which is how the guest tells a panel built
+    /// into the machine and names its connector eDP.
+    static let builtInPanel: Data = {
+        var block = [UInt8](repeating: 0, count: baseLength)
+        block.replaceSubrange(0..<header.count, with: header)
+        let apple: UInt16 = (1 << 10) | (16 << 5) | 16
+        block[8] = UInt8(apple >> 8)
+        block[9] = UInt8(apple & 0xFF)
+        block[18] = 1
+        block[19] = 4
+        block[20] = 0x80
+        let name = Array("Color LCD\n".utf8)
+        block.replaceSubrange(72..<77, with: [0x00, 0x00, 0x00, 0xFC, 0x00])
+        block.replaceSubrange(77..<90, with: name + [UInt8](repeating: 0x20, count: 13 - name.count))
+        block[baseLength - 1] = 0 &- block.dropLast().reduce(0, &+)
+        return Data(block)
+    }()
 
     /// A display port's state, which carries the EDID of the monitor on it.
     private static let portClass = "IOPortTransportState"
@@ -77,16 +98,18 @@ enum Edid {
     /// product and serial numbers it and the EDID both carry in bytes 8 to
     /// 15, and by the serial text of the descriptor that holds one: monitors
     /// of one model can share all of the numbers. Of monitors that share
-    /// everything either one's block will do, as they are the same.
+    /// everything either one's block will do, as they are the same. The
+    /// built-in panel, which has no block, is `builtInPanel`.
     static func base(of display: CGDirectDisplayID, among blocks: [Data]) -> Data? {
         let serial = serialText(of: display)
-        return blocks.first { b in
+        let monitor = blocks.first { b in
             let at = { (i: Int) in UInt32(b[b.startIndex + i]) }
             return CGDisplayVendorNumber(display) == at(8) << 8 | at(9)
                 && CGDisplayModelNumber(display) == at(10) | at(11) << 8
                 && CGDisplaySerialNumber(display) == at(12) | at(13) << 8 | at(14) << 16 | at(15) << 24
                 && (serial == nil || serial == serialText(of: b))
         }
+        return monitor ?? (CGDisplayIsBuiltin(display) != 0 ? builtInPanel : nil)
     }
 
     /// The text of the serial number descriptor (tag 0xFF) of a base block,
