@@ -186,7 +186,8 @@ away is reported to the guest as disconnected.
 **Monitor identity.** The guest's EDID names the real monitor. The app
 reads the EDIDs of the Mac's monitors from the IORegistry and matches each
 to its screen by the manufacturer, product and serial number in bytes 8 to
-15. `--display` carries the screen's size and the EDID's 128-byte base
+15 and by the serial text of its descriptor, which the screen's own registry
+entry states, since monitors of one model can share the numbers. `--display` carries the screen's size and the EDID's 128-byte base
 block as `WIDTHxHEIGHT@HZ,mm=WIDTHxHEIGHT,edid=HEX`, and a display's
 state in the control protocol carries them for a monitor that arrives
 later. libkrun copies the manufacturer, product, serial number,

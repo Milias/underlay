@@ -74,14 +74,50 @@ enum Edid {
     }
 
     /// The base block of the monitor behind `display`, by the manufacturer,
-    /// product and serial number it and the EDID both carry in bytes 8 to
-    /// 15. Of identical monitors either one's will do.
+    /// product and serial numbers it and the EDID both carry in bytes 8 to
+    /// 15, and by the serial text of the descriptor that holds one: monitors
+    /// of one model can share all of the numbers. Of monitors that share
+    /// everything either one's block will do, as they are the same.
     static func base(of display: CGDirectDisplayID, among blocks: [Data]) -> Data? {
-        blocks.first { b in
+        let serial = serialText(of: display)
+        return blocks.first { b in
             let at = { (i: Int) in UInt32(b[b.startIndex + i]) }
             return CGDisplayVendorNumber(display) == at(8) << 8 | at(9)
                 && CGDisplayModelNumber(display) == at(10) | at(11) << 8
                 && CGDisplaySerialNumber(display) == at(12) | at(13) << 8 | at(14) << 16 | at(15) << 24
+                && (serial == nil || serial == serialText(of: b))
         }
+    }
+
+    /// The text of the serial number descriptor (tag 0xFF) of a base block,
+    /// empty for a monitor with none.
+    private static func serialText(of block: Data) -> String {
+        for start in stride(from: 54, through: 108, by: 18) where block[block.startIndex + start + 3] == 0xFF {
+            let text = block[(block.startIndex + start + 5)..<(block.startIndex + start + 18)]
+            return String(decoding: text.prefix { $0 != 0x0A }, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+        }
+        return ""
+    }
+
+    private typealias InfoDictionary = @convention(c) (CGDirectDisplayID) -> Unmanaged<CFDictionary>?
+
+    private static let infoDictionary: InfoDictionary? = {
+        dlopen("/System/Library/Frameworks/CoreDisplay.framework/CoreDisplay", RTLD_NOW)
+            .flatMap { dlsym($0, "CoreDisplay_DisplayCreateInfoDictionary") }
+            .map { unsafeBitCast($0, to: InfoDictionary.self) }
+    }()
+
+    /// The serial number text macOS states for `display` in the registry
+    /// entry of the display itself, found by the location its info names.
+    /// Nil if macOS does not say.
+    private static func serialText(of display: CGDirectDisplayID) -> String? {
+        guard let info = infoDictionary?(display)?.takeRetainedValue() as? [String: Any],
+              let location = info["IODisplayLocation"] as? String else { return nil }
+        let entry = IORegistryEntryFromPath(kIOMainPortDefault, location)
+        guard entry != 0 else { return nil }
+        defer { IOObjectRelease(entry) }
+        let attributes = IORegistryEntryCreateCFProperty(entry, "DisplayAttributes" as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? [String: Any]
+        return (attributes?["ProductAttributes"] as? [String: Any])?["AlphanumericSerialNumber"] as? String
     }
 }
