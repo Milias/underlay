@@ -1,11 +1,14 @@
 //! sway, through its IPC: `i3-ipc`, a `u32` length and a `u32` type in the
 //! machine's byte order, then the payload, in both directions.
 //!
-//! Besides the commands other modules send, the agent puts each Virtual
-//! output where the Mac puts its screen (see `layout`), every two seconds,
-//! which also restores the positions after sway reloads its configuration.
+//! Besides the commands other modules send, the agent puts each scanout's
+//! output where the Mac puts its screen (see `layout`) and maps each
+//! scanout's pointer onto it (see `pointers`), every two seconds, which also
+//! restores both after sway reloads its configuration.
 
 use crate::layout::{self, Output};
+use crate::pointers::{self, Input};
+use crate::scanouts::Scanouts;
 use serde::Deserialize;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -26,6 +29,7 @@ const MAX_REPLY: usize = 1 << 20;
 enum Message {
     RunCommand = 0,
     GetOutputs = 3,
+    GetInputs = 100,
 }
 
 /// Each running sway's IPC socket, `/run/user/UID/sway-ipc.UID.PID.sock`.
@@ -93,7 +97,28 @@ fn outputs(sock: &Path) -> Option<Vec<Output>> {
     )
 }
 
-/// The Mac's arrangement, which each sway's outputs are put in.
+#[derive(Deserialize)]
+struct InputReply {
+    identifier: String,
+    name: String,
+}
+
+fn inputs(sock: &Path) -> Option<Vec<Input>> {
+    let reply = request(sock, Message::GetInputs, "").ok()?;
+    let replies: Vec<InputReply> = serde_json::from_slice(&reply).ok()?;
+    Some(
+        replies
+            .into_iter()
+            .map(|r| Input {
+                identifier: r.identifier,
+                name: r.name,
+            })
+            .collect(),
+    )
+}
+
+/// The Mac's arrangement, which each sway's outputs are put in, and the
+/// pointers onto them.
 #[derive(Clone, Default)]
 pub struct Arrangement(Arc<Mutex<Vec<Placement>>>);
 
@@ -118,18 +143,22 @@ impl Arrangement {
 
     fn apply(&self) {
         let placements = self.0.lock().unwrap().clone();
-        if placements.is_empty() {
-            return;
-        }
+        let scanouts = Scanouts::read();
         for sock in sockets() {
-            let Some(outputs) = outputs(&sock) else { continue };
-            let moves = layout::moves(&placements, &outputs);
-            if moves.is_empty() {
-                continue;
+            let moves = outputs(&sock).map(|o| layout::moves(&placements, &o, &scanouts)).unwrap_or_default();
+            let moves: Vec<String> = moves.iter().map(|m| format!("output {} pos {} {}", m.name, m.x, m.y)).collect();
+            if !moves.is_empty() && command(&sock, &moves.join("; ")) {
+                eprintln!("sway at {}: {}", sock.display(), moves.join(", "));
             }
-            let commands: Vec<String> = moves.iter().map(|m| format!("output {} pos {} {}", m.name, m.x, m.y)).collect();
-            if command(&sock, &commands.join("; ")) {
-                eprintln!("sway at {}: {}", sock.display(), commands.join(", "));
+            // sway drops a pointer's output when it reloads and does not say
+            // which pointers have one, so every pointer is mapped on every scan.
+            let mappings = inputs(&sock).map(|i| pointers::mappings(&i, &scanouts)).unwrap_or_default();
+            let mappings: Vec<String> = mappings
+                .iter()
+                .map(|m| format!("input \"{}\" map_to_output {}", m.identifier, m.output))
+                .collect();
+            if !mappings.is_empty() {
+                command(&sock, &mappings.join("; "));
             }
         }
     }
