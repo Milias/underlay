@@ -26,6 +26,7 @@ pub fn main() {
     let ports = crate::ports::Ports::default();
     ports.start();
     crate::exec::start();
+    crate::memory::start();
     let desks = crate::desk::Desks::default();
     desks.start();
     crate::touch::start(desks.clone());

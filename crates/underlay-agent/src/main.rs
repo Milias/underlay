@@ -6,9 +6,10 @@
 //! Mac's time zone and scrolling direction (see `prefs`), and tell the host
 //! which ports are listened on (see `ports`), and run the commands the
 //! Mac's `underlay` asks for (see `exec`), and put sway's outputs where the
-//! Mac puts its screens (see `sway`). What a desktop may want from the host
-//! (the notch, the placements) it publishes on the system bus as
-//! `org.underlay.Host`.
+//! Mac puts its screens (see `sway`), and hold the guest's file cache to a
+//! budget so that the Mac gets the memory back (see `memory`). What a
+//! desktop may want from the host (the notch, the placements) it publishes
+//! on the system bus as `org.underlay.Host`.
 //!
 //! It connects to the host over vsock, and connects again whenever the
 //! connection ends or cannot be made.
@@ -29,6 +30,8 @@ mod layout;
 mod linux;
 #[cfg(target_os = "linux")]
 mod macapps;
+#[cfg(any(target_os = "linux", test))]
+mod memory;
 #[cfg(target_os = "linux")]
 mod open;
 #[cfg(target_os = "linux")]
