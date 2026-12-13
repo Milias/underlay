@@ -43,11 +43,15 @@ mod open;
 #[cfg(target_os = "linux")]
 mod panels;
 #[cfg(target_os = "linux")]
+mod pointers;
+#[cfg(target_os = "linux")]
 mod ports;
 #[cfg(target_os = "linux")]
 mod power;
 #[cfg(target_os = "linux")]
 mod prefs;
+#[cfg(target_os = "linux")]
+mod scanouts;
 #[cfg(target_os = "linux")]
 mod scroll;
 #[cfg(target_os = "linux")]

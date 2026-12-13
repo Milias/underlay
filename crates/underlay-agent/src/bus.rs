@@ -9,7 +9,8 @@
 //!     property Placements a(uii),   read, emits PropertiesChanged
 //!
 //! Each notch is (scanout, x, y, width, height) in that scanout's pixels,
-//! origin top left; scanout n is the output the guest calls Virtual-(n+1).
+//! origin top left; scanout n is the output of the n-th connector of the guest's GPU,
+//! which the guest names after the monitor's interface (see `scanouts`).
 //! A screen without a notch is left out. Each placement is (scanout, x, y),
 //! the screen's top left corner in the scanout's pixels, in the Mac's
 //! arrangement, whose origin is the main display's: negative for a screen

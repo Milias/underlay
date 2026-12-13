@@ -120,7 +120,7 @@ impl InputDevice {
     fn name(&self) -> CString {
         match self.device {
             Device::Keyboard => c"Underlay Keyboard".to_owned(),
-            Device::Pointer(n) => CString::new(format!("Underlay Pointer {n}")).unwrap(),
+            Device::Pointer(n) => CString::new(underlay_proto::pointer_name(n)).unwrap(),
             Device::Touchpad => c"Underlay Touchpad".to_owned(),
             Device::Mouse => c"Underlay Mouse".to_owned(),
         }

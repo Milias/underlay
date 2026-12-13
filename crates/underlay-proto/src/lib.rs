@@ -152,6 +152,18 @@ pub enum Device {
 /// Scanouts, and so pointers, there can be.
 pub const MAX_SCANOUTS: u8 = 16;
 
+const POINTER_NAME_PREFIX: &str = "Underlay Pointer ";
+
+/// The name the guest's input subsystem gives the pointer of `scanout`.
+pub fn pointer_name(scanout: u8) -> String {
+    format!("{POINTER_NAME_PREFIX}{scanout}")
+}
+
+/// The scanout whose pointer the guest's input subsystem calls `name`.
+pub fn pointer_scanout(name: &str) -> Option<u8> {
+    name.strip_prefix(POINTER_NAME_PREFIX)?.parse().ok()
+}
+
 /// Touches the touchpad tracks at once.
 pub const TOUCH_SLOTS: i32 = 10;
 
