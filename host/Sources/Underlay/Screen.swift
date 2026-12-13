@@ -252,7 +252,10 @@ final class ScreenWindow: NSWindow, NSWindowDelegate {
         if covering {
             titleVisibility = .hidden
             titlebarAppearsTransparent = true
-            collectionBehavior = [.fullScreenPrimary]
+            // Full screen only once on its own display (FullScreenQueue):
+            // macOS takes a new window of an app in full screen into full
+            // screen itself, on the display of the app's key window.
+            collectionBehavior = [.fullScreenNone]
         }
     }
 
@@ -308,6 +311,7 @@ final class FullScreenQueue {
         let window = waiting.removeFirst()
         entering = window
         window.backToDisplay()
+        window.collectionBehavior = [.fullScreenPrimary]
         window.toggleFullScreen(nil)
     }
 }
