@@ -1,4 +1,4 @@
-From 08fdffbfb67a6067eaef6adf87db488c00310fea Mon Sep 17 00:00:00 2001
+From 41bd2a00d81fe1d63845badcf922921d740377e4 Mon Sep 17 00:00:00 2001
 From: underlay <underlay@localhost>
 Date: Fri, 11 Dec 2026 20:21:17 +0100
 Subject: [PATCH] display: take a display's identity from a real monitor's EDID
@@ -9,7 +9,8 @@ tell the screens apart.
 
 EdidParams gains an optional identity, the base block of a real monitor's
 EDID. The generator copies from it the manufacturer, product code, serial
-number, manufacture week and year, and the monitor name and serial string
+number, manufacture week and year, the video input definition, which says
+what interface the monitor is on, and the monitor name and serial string
 descriptors, and still generates every timing: a monitor's own preferred
 mode is not the one the backend presents.
 
@@ -18,28 +19,29 @@ sets it later through query_display: krun_display_mode carries the block in
 place of its reserved field, and a changed identity now counts as a
 change, so the guest reads the EDID again.
 ---
- include/libkrun.h                        | 18 +++++
+ include/libkrun.h                        | 19 +++++
  src/devices/src/virtio/gpu/display.rs    | 13 +++-
- src/devices/src/virtio/gpu/edid.rs       | 90 ++++++++++++++++++++----
+ src/devices/src/virtio/gpu/edid.rs       | 95 +++++++++++++++++++++---
  src/devices/src/virtio/gpu/virtio_gpu.rs |  7 +-
- src/display/libkrun_display.h            |  6 +-
+ src/display/libkrun_display.h            |  7 +-
  src/display/src/c_to_rust.rs             |  3 +-
  src/libkrun/src/lib.rs                   | 39 +++++++++-
- 7 files changed, 157 insertions(+), 19 deletions(-)
+ 7 files changed, 164 insertions(+), 19 deletions(-)
 
 diff --git a/include/libkrun.h b/include/libkrun.h
-index 6ca95e3..2832388 100644
+index 6ca95e3..388ab04 100644
 --- a/include/libkrun.h
 +++ b/include/libkrun.h
-@@ -705,6 +705,24 @@ int32_t krun_add_display(uint32_t ctx_id, uint32_t width, uint32_t height);
+@@ -705,6 +705,25 @@ int32_t krun_add_display(uint32_t ctx_id, uint32_t width, uint32_t height);
   */
  int32_t krun_display_set_edid(uint32_t ctx_id, uint32_t display_id, const uint8_t* edid_blob, size_t blob_size);
  
 +/**
 + * Configure the identity of a real monitor for a display
 + *
-+ * The generated EDID takes the manufacturer, product code, serial number, manufacture date, name
-+ * and serial string from the base block of a monitor's EDID, and still generates every timing.
++ * The generated EDID takes the manufacturer, product code, serial number, manufacture date, name,
++ * serial string and video input definition (the interface) from the base block of a monitor's
++ * EDID, and still generates every timing.
 + * A display backend can change it at run time through `query_display`.
 + *
 + * Arguments:
@@ -99,7 +101,7 @@ index 076f8f4..e5fef30 100644
      Dpi(u32),
      DimensionsMillimeters(u16, u16),
 diff --git a/src/devices/src/virtio/gpu/edid.rs b/src/devices/src/virtio/gpu/edid.rs
-index 46a6197..6b33eef 100644
+index 46a6197..00b5379 100644
 --- a/src/devices/src/virtio/gpu/edid.rs
 +++ b/src/devices/src/virtio/gpu/edid.rs
 @@ -16,9 +16,9 @@
@@ -201,20 +203,22 @@ index 46a6197..6b33eef 100644
      edid[0] = 0x00;
      edid[1] = 0xFF;
      edid[2] = 0xFF;
-@@ -284,6 +302,12 @@ fn populate_header(edid: &mut [u8]) {
+@@ -284,6 +302,14 @@ fn populate_header(edid: &mut [u8]) {
      edid[6] = 0xFF;
      edid[7] = 0x00;
  
 +    if let Some(identity) = identity {
 +        // Manufacturer, product code, serial number, week and year.
 +        edid[8..18].copy_from_slice(&identity.0[8..18]);
++        // Video input definition, which says what interface the monitor is on.
++        edid[20] = identity.0[20];
 +        return;
 +    }
 +
      // Red Hat 'RHT' is also used in QEMU, though it is not technically officially assigned
      let manufacturer_name = b"RHT";
      // 00001 -> A, 00010 -> B, etc
-@@ -438,6 +462,48 @@ mod tests {
+@@ -438,6 +464,51 @@ mod tests {
          Some((clock, field(4), field(12)))
      }
  
@@ -223,6 +227,7 @@ index 46a6197..6b33eef 100644
 +        let mut block = [0u8; EDID_DATA_LENGTH];
 +        block[..8].copy_from_slice(&[0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]);
 +        block[8..18].copy_from_slice(&[0x10, 0xAC, 0x34, 0x12, 0x78, 0x56, 0x34, 0x12, 12, 33]);
++        block[20] = 0xA5;
 +        block[54..56].copy_from_slice(&59400u16.to_le_bytes());
 +        populate_text_descriptor(&mut block[72..90], NAME_TAG, b"DELL U3223QE\n");
 +        populate_text_descriptor(&mut block[90..108], SERIAL_STRING_TAG, b"ABC1234\n     ");
@@ -240,9 +245,11 @@ index 46a6197..6b33eef 100644
 +        let edid = EdidInfo::new(3840, 2160, &params).bytes();
 +
 +        assert_eq!(edid[8..18], identity.0[8..18]);
++        assert_eq!(edid[20], identity.0[20], "the interface");
 +        assert_eq!(edid[72..90], identity.0[72..90], "name");
 +        assert_eq!(edid[90..108], identity.0[90..108], "serial string");
-+        assert_eq!(edid[18..72], generated[18..72], "the preferred timing is the presented mode's");
++        assert_eq!(edid[18..20], generated[18..20]);
++        assert_eq!(edid[21..72], generated[21..72], "the preferred timing is the presented mode's");
 +        assert_eq!(edid[108..126], generated[108..126]);
 +        assert_eq!(edid.iter().fold(0u8, |a, &b| a.wrapping_add(b)), 0, "checksum");
 +    }
@@ -289,20 +296,21 @@ index 00a8544..4fbc89b 100644
              log::debug!("display {id}: enabled {enabled}, {}x{}", d.width, d.height);
          }
 diff --git a/src/display/libkrun_display.h b/src/display/libkrun_display.h
-index 8fc2259..aef1ba5 100644
+index 8fc2259..053465b 100644
 --- a/src/display/libkrun_display.h
 +++ b/src/display/libkrun_display.h
-@@ -251,6 +251,9 @@ typedef int32_t (*krun_display_release_blob_fn)(void *instance, uint32_t resourc
+@@ -251,6 +251,10 @@ typedef int32_t (*krun_display_release_blob_fn)(void *instance, uint32_t resourc
   * "width", "height"    - Its mode, in pixels. Ignored when not enabled.
   * "refresh_rate"       - In Hz; zero keeps the current one.
   * "width_mm", "height_mm" - Physical size; zero keeps the current one.
 + * "has_identity"       - Non-zero when "identity" holds the base block of a monitor's EDID, whose
-+ *                        manufacturer, product, serial number, manufacture date, name and serial
-+ *                        string the guest is shown. Zero keeps the current identity.
++ *                        manufacturer, product, serial number, manufacture date, name, serial
++ *                        string and video input definition (the interface) the guest is shown.
++ *                        Zero keeps the current identity.
   */
  struct krun_display_mode {
      uint32_t enabled;
-@@ -259,7 +262,8 @@ struct krun_display_mode {
+@@ -259,7 +263,8 @@ struct krun_display_mode {
      uint32_t refresh_rate;
      uint16_t width_mm;
      uint16_t height_mm;

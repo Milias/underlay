@@ -29,7 +29,7 @@ described below.
 | `0016` Keep 2D resources intact | A failed 2D transfer no longer leaves the resource unusable for every later transfer. |
 | `0019` Physical display size | Refreshes the EDID when a replacement display has the same resolution but different physical dimensions. |
 | `0020` Mirrored flushes | Track every pending scanout in a single descriptor and complete it once the last one is released. |
-| `0031` Monitor identity | `krun_display_set_identity` and `krun_display_mode` give a display the manufacturer, product, serial number, name and serial string of a real monitor's EDID. Every timing is still generated. A changed identity makes the guest read the EDID again. |
+| `0031` Monitor identity | `krun_display_set_identity` and `krun_display_mode` give a display the manufacturer, product, serial number, name, serial string and interface of a real monitor's EDID. Every timing is still generated. A changed identity makes the guest read the EDID again. |
 
 ### Cursor
 
