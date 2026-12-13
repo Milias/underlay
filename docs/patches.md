@@ -27,7 +27,7 @@ described below.
 | `0006` Present fence | Adds `KRUN_DISPLAY_FEATURE_PRESENT_FENCE`. The backend can hold the fence of a guest's flush until the frame is on screen, which allows the host's display to pace the guest. |
 | `0007` 2D resources beside Venus | When virglrenderer runs Venus only, resources created with `RESOURCE_CREATE_3D` outside a context, such as dumb buffers and the console framebuffer, are handled by a 2D component. Without this the console never appears. |
 | `0016` Keep 2D resources intact | A failed 2D transfer no longer leaves the resource unusable for every later transfer. |
-| `0018` Monitor identity | `krun_display_set_identity` and `krun_display_mode` give a display the manufacturer, product, serial number, name and serial string of a real monitor's EDID. Every timing is still generated. A changed identity or physical size makes the guest read the EDID again. |
+| `0018` Monitor identity | `krun_display_set_identity` and `krun_display_mode` give a display the manufacturer, product, serial number, name, serial string and interface of a real monitor's EDID. Every timing is still generated. A changed identity or physical size makes the guest read the EDID again. |
 
 ### Cursor
 
