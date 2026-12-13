@@ -6,7 +6,7 @@ use super::{Message, RUN_USER, events, read_frame, sockets, write_message};
 use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
@@ -18,7 +18,7 @@ const SUBSCRIPTIONS: &str = r#"["output","workspace","input"]"#;
 
 /// Listens to every sway there is and every sway that starts, until the
 /// watch fails. A sway's socket appears in its user's directory under
-/// `/run/user`, which appears there when the user's session starts.
+/// `/run/user`, a tmpfs mounted there when the user's session starts.
 pub fn run(reapply: &Sender<()>) {
     if let Err(e) = follow(reapply) {
         eprintln!("watching {RUN_USER} for sway: {e}");
@@ -27,6 +27,7 @@ pub fn run(reapply: &Sender<()>) {
 
 fn follow(reapply: &Sender<()>) -> std::io::Result<()> {
     let mut inotify = inotify()?;
+    let mut mountinfo = File::open("/proc/self/mountinfo")?;
     let listening = Arc::new(Mutex::new(HashSet::new()));
     let mut changes = [0; 1024];
     loop {
@@ -49,8 +50,31 @@ fn follow(reapply: &Sender<()>) -> std::io::Result<()> {
                 }
             }
         }
-        let _drained = inotify.read(&mut changes)?;
+        wait(&mut inotify, &mut mountinfo, &mut changes)?;
     }
+}
+
+/// Blocks until something is created in a watched directory or the mount
+/// table changes. A user's runtime directory is a tmpfs mounted over the
+/// directory made for it, which leaves a watch on that directory blind.
+fn wait(inotify: &mut File, mountinfo: &mut File, changes: &mut [u8]) -> std::io::Result<()> {
+    let mut fds = [
+        libc::pollfd { fd: inotify.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+        libc::pollfd { fd: mountinfo.as_raw_fd(), events: libc::POLLPRI, revents: 0 },
+    ];
+    // SAFETY: fds is an array of pollfd, and its length is passed with it.
+    if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if fds[0].revents & libc::POLLIN != 0 {
+        let _drained = inotify.read(changes)?;
+    }
+    // The mount table keeps reporting the change until it is read again.
+    if fds[1].revents & (libc::POLLPRI | libc::POLLERR) != 0 {
+        mountinfo.seek(SeekFrom::Start(0))?;
+        std::io::copy(mountinfo, &mut std::io::sink())?;
+    }
+    Ok(())
 }
 
 /// Asks to apply once subscribed, so that nothing between the last apply and
