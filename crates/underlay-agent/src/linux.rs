@@ -19,8 +19,7 @@ pub fn main() {
     sessions.start();
     let follow = crate::prefs::Follow::default();
     follow.start();
-    let arrangement = crate::sway::Arrangement::default();
-    arrangement.start();
+    let arrangement = crate::sway::Arrangement::start();
     let suspend = crate::suspend::Suspend::default();
     suspend.start();
     let ports = crate::ports::Ports::default();
