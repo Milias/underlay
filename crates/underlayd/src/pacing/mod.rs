@@ -94,6 +94,8 @@ struct Scanout {
     pending: Option<Pending>,
     /// A recent vsync and the refresh period, in ns.
     vsync: Option<(u64, u64)>,
+    /// The vsync the last timed frame was released to be shown at.
+    last_target_ns: u64,
     /// When the last flush was let go and why (a `RELEASED_*`); the guest's
     /// next frame starts there.
     released: (u64, u32),
@@ -116,7 +118,9 @@ struct Counts {
 }
 
 fn older_held(scanouts: &[Scanout], order: u64) -> bool {
-    scanouts.iter().any(|scanout| scanout.pending.is_some_and(|held| held.order < order))
+    scanouts
+        .iter()
+        .any(|scanout| scanout.pending.is_some_and(|held| held.order < order))
 }
 
 impl Counts {
@@ -124,9 +128,13 @@ impl Counts {
         let window = &mut self.window;
         window.released += 1;
         window.overtaking += u32::from(overtook);
-        window.hold.push(Duration::from_nanos(now.saturating_sub(pending.held_ns)));
+        window
+            .hold
+            .push(Duration::from_nanos(now.saturating_sub(pending.held_ns)));
         if pending.timed {
-            window.timer_late.push(Duration::from_nanos(now.saturating_sub(pending.release_ns)));
+            window
+                .timer_late
+                .push(Duration::from_nanos(now.saturating_sub(pending.release_ns)));
         }
         window.log_when_full();
     }
@@ -147,6 +155,14 @@ pub struct Presents {
 /// The first vsync at or after `t`, given a vsync at `v` and the period `p`.
 fn next_vsync(t: u64, v: u64, p: u64) -> u64 {
     if t <= v { v } else { v + (t - v).div_ceil(p) * p }
+}
+
+/// The vsync a frame ready at `ready_ns` is shown at: the first at or after
+/// it, and a period after the one the screen's last frame is shown at. A
+/// guest that draws faster than the release leads the vsync by would
+/// otherwise put two frames on one vsync, and the first is never seen.
+fn target_vsync(ready_ns: u64, vsync_ns: u64, period_ns: u64, last_target_ns: u64) -> u64 {
+    next_vsync(ready_ns, vsync_ns, period_ns).max(last_target_ns + period_ns)
 }
 
 impl Presents {
@@ -199,15 +215,22 @@ impl Presents {
         };
         counts.held += 1;
         counts.window.held[scanout as usize] += 1;
-        counts.window.blit.push(Duration::from_nanos(now.saturating_sub(flush_ns)));
+        counts
+            .window
+            .blit
+            .push(Duration::from_nanos(now.saturating_sub(flush_ns)));
         let pending = match s.vsync {
-            Some((v, p)) if now.saturating_sub(v) < TIMELINE_FRESH_NS => Pending {
-                seq,
-                release_ns: next_vsync(now + self.lead_ns, v, p).saturating_sub(self.early_ns),
-                timed: true,
-                order: counts.held,
-                held_ns: now,
-            },
+            Some((v, p)) if now.saturating_sub(v) < TIMELINE_FRESH_NS => {
+                let target_ns = target_vsync(now + self.lead_ns, v, p, s.last_target_ns);
+                s.last_target_ns = target_ns;
+                Pending {
+                    seq,
+                    release_ns: target_ns.saturating_sub(self.early_ns),
+                    timed: true,
+                    order: counts.held,
+                    held_ns: now,
+                }
+            }
             _ => Pending {
                 seq,
                 release_ns: now + DEADLINE.as_nanos() as u64,
@@ -257,7 +280,12 @@ impl Presents {
     /// When the scanout's last flush was let go and why; `(0, 0)` before
     /// the first.
     pub fn released(&self, scanout: u32) -> (u64, u32) {
-        self.scanouts.lock().unwrap().0.get(scanout as usize).map_or((0, 0), |s| s.released)
+        self.scanouts
+            .lock()
+            .unwrap()
+            .0
+            .get(scanout as usize)
+            .map_or((0, 0), |s| s.released)
     }
 
     /// The scanouts released since the last call, as a bit mask.
@@ -268,7 +296,10 @@ impl Presents {
         let (scanouts, counts) = &mut *guard;
         for (id, s) in scanouts.iter().enumerate() {
             if shown & (1 << id) != 0 {
-                counts.window.wake.push(Duration::from_nanos(now.saturating_sub(s.released.0)));
+                counts
+                    .window
+                    .wake
+                    .push(Duration::from_nanos(now.saturating_sub(s.released.0)));
             }
         }
         shown
@@ -332,16 +363,4 @@ impl Presents {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::next_vsync;
-
-    #[test]
-    fn next_vsync_rounds_up_to_the_timeline() {
-        let p = 8_333_333;
-        assert_eq!(next_vsync(100, 100, p), 100);
-        assert_eq!(next_vsync(50, 100, p), 100);
-        assert_eq!(next_vsync(101, 100, p), 100 + p);
-        assert_eq!(next_vsync(100 + 3 * p, 100, p), 100 + 3 * p);
-        assert_eq!(next_vsync(100 + 3 * p + 1, 100, p), 100 + 4 * p);
-    }
-}
+mod tests;

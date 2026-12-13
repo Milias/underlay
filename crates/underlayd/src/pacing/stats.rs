@@ -30,12 +30,16 @@ pub struct Window {
 
 fn summary(samples: &mut [Duration]) -> String {
     samples.sort_unstable();
-    let quantile = |fraction: f64| {
-        samples.get(((samples.len() as f64 * fraction) as usize).min(samples.len().saturating_sub(1)))
-    };
+    let quantile =
+        |fraction: f64| samples.get(((samples.len() as f64 * fraction) as usize).min(samples.len().saturating_sub(1)));
     match (quantile(0.5), quantile(0.99), samples.last()) {
         (Some(p50), Some(p99), Some(max)) => {
-            format!("{:.1}/{:.1}/{:.1} ms", p50.as_secs_f64() * 1e3, p99.as_secs_f64() * 1e3, max.as_secs_f64() * 1e3)
+            format!(
+                "{:.1}/{:.1}/{:.1} ms",
+                p50.as_secs_f64() * 1e3,
+                p99.as_secs_f64() * 1e3,
+                max.as_secs_f64() * 1e3
+            )
         }
         _ => "-".into(),
     }
