@@ -694,7 +694,7 @@ impl Display {
         }
         match (self.publish(id, index, flush_ns, changed), self.presents) {
             (Some(seq), Some(p)) => {
-                p.pending(id, seq);
+                p.pending(id, seq, flush_ns);
                 Ok(true)
             }
             _ => Ok(false),

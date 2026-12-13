@@ -21,6 +21,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
+mod stats;
+
 const MAX_SCANOUTS: usize = underlay_proto::MAX_SCANOUTS as usize;
 
 pub const DEADLINE: Duration = Duration::from_millis(50);
@@ -80,6 +82,11 @@ struct Pending {
     /// Released on the timeline rather than on the app's report or the
     /// deadline.
     timed: bool,
+    /// Which flush this is among the ones held, oldest first: the guest
+    /// signals a flush's fence together with every older one.
+    order: u64,
+    /// When the frame went to the app, on `CLOCK_UPTIME_RAW`.
+    held_ns: u64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -104,6 +111,25 @@ struct Counts {
     on_time: u64,
     reported: u64,
     deadline: u64,
+    held: u64,
+    window: stats::Window,
+}
+
+fn older_held(scanouts: &[Scanout], order: u64) -> bool {
+    scanouts.iter().any(|s| s.pending.is_some_and(|p| p.order < order))
+}
+
+impl Counts {
+    fn released(&mut self, overtook: bool, p: Pending, now: u64) {
+        let w = &mut self.window;
+        w.released += 1;
+        w.overtaking += u32::from(overtook);
+        w.hold.push(Duration::from_nanos(now.saturating_sub(p.held_ns)));
+        if p.timed {
+            w.timer_late.push(Duration::from_nanos(now.saturating_sub(p.release_ns)));
+        }
+        w.log_when_full();
+    }
 }
 
 pub struct Presents {
@@ -154,22 +180,29 @@ impl Presents {
     }
 
     /// Frame `seq` of `scanout` went to the app; its flush waits for it.
-    pub fn pending(&self, scanout: u32, seq: u64) {
+    pub fn pending(&self, scanout: u32, seq: u64, flush_ns: u64) {
         let now = now_ns();
         let mut guard = self.scanouts.lock().unwrap();
-        let Some(s) = guard.0.get_mut(scanout as usize) else {
+        let (scanouts, counts) = &mut *guard;
+        let Some(s) = scanouts.get_mut(scanout as usize) else {
             return;
         };
+        counts.held += 1;
+        counts.window.blit.push(Duration::from_nanos(now.saturating_sub(flush_ns)));
         let pending = match s.vsync {
             Some((v, p)) if now.saturating_sub(v) < TIMELINE_FRESH_NS => Pending {
                 seq,
                 release_ns: next_vsync(now + self.lead_ns, v, p).saturating_sub(self.early_ns),
                 timed: true,
+                order: counts.held,
+                held_ns: now,
             },
             _ => Pending {
                 seq,
                 release_ns: now + DEADLINE.as_nanos() as u64,
                 timed: false,
+                order: counts.held,
+                held_ns: now,
             },
         };
         s.pending = Some(pending);
@@ -190,9 +223,11 @@ impl Presents {
         if let Some(p) = s.pending
             && p.seq <= seq
         {
+            let now = now_ns();
             counts.reported += 1;
             s.pending = None;
-            s.released = (now_ns(), RELEASED_REPORTED);
+            s.released = (now, RELEASED_REPORTED);
+            counts.released(older_held(scanouts, p.order), p, now);
             self.release(scanout);
         }
     }
@@ -216,7 +251,16 @@ impl Presents {
 
     /// The scanouts released since the last call, as a bit mask.
     pub fn take(&self) -> u32 {
-        self.shown.swap(0, Ordering::AcqRel)
+        let shown = self.shown.swap(0, Ordering::AcqRel);
+        let now = now_ns();
+        let mut guard = self.scanouts.lock().unwrap();
+        let (scanouts, counts) = &mut *guard;
+        for (id, s) in scanouts.iter().enumerate() {
+            if shown & (1 << id) != 0 {
+                counts.window.wake.push(Duration::from_nanos(now.saturating_sub(s.released.0)));
+            }
+        }
+        shown
     }
 
     fn release(&self, scanout: u32) {
@@ -233,12 +277,13 @@ impl Presents {
         loop {
             let now = now_ns();
             let (scanouts, counts) = &mut *guard;
-            for (id, s) in scanouts.iter_mut().enumerate() {
-                if let Some(p) = s.pending
+            for id in 0..MAX_SCANOUTS {
+                if let Some(p) = scanouts[id].pending
                     && p.release_ns <= now
                 {
-                    s.pending = None;
-                    s.released = (now, if p.timed { RELEASED_TIMED } else { RELEASED_DEADLINE });
+                    scanouts[id].pending = None;
+                    scanouts[id].released = (now, if p.timed { RELEASED_TIMED } else { RELEASED_DEADLINE });
+                    counts.released(older_held(scanouts, p.order), p, now);
                     if p.timed {
                         counts.on_time += 1;
                     } else {
