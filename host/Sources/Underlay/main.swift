@@ -644,6 +644,11 @@ final class App: NSObject, NSApplicationDelegate {
     /// it, F shows or hides the stutter figures, T starts and ends a frame
     /// trace.
     func chord(_ e: NSEvent) -> Bool {
+        // macOS's lock chord, which the guest does not get.
+        if e.keyCode == 0x0C, e.modifierFlags.intersection([.control, .option, .command, .shift]) == [.control, .command] {
+            if !e.isARepeat { WindowServer.lockScreen() }
+            return true
+        }
         guard e.modifierFlags.isSuperset(of: [.control, .option, .command]) else { return false }
         // The list of these has done its work, or was not wanted.
         escapeTimer?.invalidate()
