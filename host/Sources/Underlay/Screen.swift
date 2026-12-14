@@ -225,21 +225,28 @@ final class ScreenView: NSView {
 }
 
 final class ScreenWindow: NSWindow, NSWindowDelegate {
+    /// Over the menu bar, which a covering window hides, and so over every
+    /// panel and alert.
+    static let coveringLevel = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 1)
+
     let view: ScreenView
     /// The display the window shows the scanout on. `screen` cannot say:
     /// it is nil while the app is hidden.
     let display: CGDirectDisplayID
+    /// Whether the window covers the whole panel, the rows beside the notch
+    /// included, on a desktop Space: macOS's full screen stops below the notch.
+    let coversNotch: Bool
 
-    /// Covering windows go full screen, each on a Space of its own, which
-    /// macOS keeps below the notch; the guest's screen is that size.
+    /// Covering windows go full screen, each on a Space of its own, except
+    /// the one of a panel with a notch.
     init(screen: NSScreen, input: InputTranslator, capture: PointerCapture, covering: Bool) {
         view = ScreenView(frame: NSRect(origin: .zero, size: screen.frame.size), input: input, capture: capture,
                           covering: covering)
         display = Screens.id(screen)
-        super.init(contentRect: screen.frame,
-                   styleMask: covering ? [.titled, .resizable, .fullSizeContentView]
-                                       : [.titled, .resizable, .closable, .miniaturizable],
-                   backing: .buffered, defer: false)
+        coversNotch = covering && screen.safeAreaInsets.top > 0
+        let styleMask: NSWindow.StyleMask = coversNotch ? [.borderless] : covering
+            ? [.titled, .resizable, .fullSizeContentView] : [.titled, .resizable, .closable, .miniaturizable]
+        super.init(contentRect: screen.frame, styleMask: styleMask, backing: .buffered, defer: false)
         isReleasedWhenClosed = false
         acceptsMouseMovedEvents = true
         backgroundColor = .black
@@ -249,7 +256,10 @@ final class ScreenWindow: NSWindow, NSWindowDelegate {
         initialFirstResponder = view
         makeFirstResponder(view)
         delegate = self
-        if covering {
+        if coversNotch {
+            level = Self.coveringLevel
+            collectionBehavior = [.fullScreenNone, .ignoresCycle]
+        } else if covering {
             titleVisibility = .hidden
             titlebarAppearsTransparent = true
             // Full screen only once on its own display (FullScreenQueue):
@@ -257,6 +267,23 @@ final class ScreenWindow: NSWindow, NSWindowDelegate {
             // screen itself, on the display of the app's key window.
             collectionBehavior = [.fullScreenNone]
         }
+    }
+
+    /// Moves the window to its display's last desktop Space, and then calls
+    /// `placed`. The window is on no Space until a moment after it is ordered
+    /// in, so this asks again until it is.
+    func settleOnDesktop(triesLeft: Int = 40, placed: @escaping () -> Void = {}) {
+        guard coversNotch, isVisible, triesLeft > 0 else { return }
+        if Spaces.moveToLastDesktop(self) { return placed() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            self?.settleOnDesktop(triesLeft: triesLeft - 1, placed: placed)
+        }
+    }
+
+    /// The settings and the alerts are windows of the app: while one is key
+    /// the covering window leaves them its place.
+    func yield(to key: NSWindow?) {
+        if coversNotch { level = key is ScreenWindow ? Self.coveringLevel : .normal }
     }
 
     /// Told when a transition into full screen has ended, or failed.
@@ -282,6 +309,11 @@ final class ScreenWindow: NSWindow, NSWindowDelegate {
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+
+    // Borderless windows are otherwise kept below the menu bar.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        coversNotch ? frameRect : super.constrainFrameRect(frameRect, to: screen)
+    }
 }
 
 /// Takes windows into full screen one after another: macOS can drop a
@@ -293,7 +325,7 @@ final class FullScreenQueue {
     /// The windows that are on screen and not full screen yet.
     func enter(_ windows: [ScreenWindow]) {
         waiting += windows.filter { window in
-            window.isVisible && !window.styleMask.contains(.fullScreen) && window !== entering
+            window.isVisible && !window.coversNotch && !window.styleMask.contains(.fullScreen) && window !== entering
                 && !waiting.contains { $0 === window }
         }
         next()

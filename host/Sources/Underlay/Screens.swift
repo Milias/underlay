@@ -38,12 +38,25 @@ enum Screens {
     }
 
     /// The part of the screen Linux gets, in the Mac's arrangement (origin
-    /// top left, the main display's): a window in full screen stops below
-    /// the notch.
-    static func area(_ screen: NSScreen) -> CGRect {
-        let bounds = CGDisplayBounds(id(screen))
-        let notch = screen.safeAreaInsets.top
-        return CGRect(x: bounds.minX, y: bounds.minY + notch, width: bounds.width, height: bounds.height - notch)
+    /// top left, the main display's): all of it, the rows beside the notch
+    /// included.
+    static func area(_ screen: NSScreen) -> CGRect { CGDisplayBounds(id(screen)) }
+
+    /// The camera housing at the top of a MacBook's panel, in the scanout's
+    /// pixels, origin top left: the gap between the two unobscured top
+    /// corners, as deep as the safe area's top inset. Nil for a screen
+    /// without one.
+    static func notch(_ screen: NSScreen) -> (x: Int, width: Int, height: Int)? {
+        let top = screen.safeAreaInsets.top
+        guard top > 0, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea else {
+            return nil
+        }
+        // The left area starts at the screen's left edge, so its width is
+        // where the notch starts, whatever coordinates the areas are in.
+        let scale = screen.backingScaleFactor
+        let width = screen.frame.width - left.width - right.width
+        guard width > 0 else { return nil }
+        return (Int((left.width * scale).rounded()), Int((width * scale).rounded()), Int((top * scale).rounded()))
     }
 
     /// The screen's mode, with the monitor's EDID if one of `edids` is its.

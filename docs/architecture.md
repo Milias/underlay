@@ -162,17 +162,22 @@ layer. Moving the pointer does not make the guest render a frame.
 
 ### Full screen and the notch
 
-Each window is a macOS full-screen window on a Space of its own, so Mission
-Control lists the guest's screens and Ctrl-Left and Ctrl-Right reach them
-like any full-screen app's. The window's presentation options hide the menu
-bar and the Dock. The app enters full screen one window after another, since
-macOS can drop a transition that starts while another runs. ⌃⌥⌘H hides the
-app and takes every display to the Space before the guest's, since a
-full-screen Space stays on its display when its app hides.
+Each external display's window is a macOS full-screen window on a Space of
+its own, so Mission Control lists the guest's screens and Ctrl-Left and
+Ctrl-Right reach them like any full-screen app's. The window's presentation
+options hide the menu bar and the Dock. The app enters full screen one
+window after another, since macOS can drop a transition that starts while
+another runs. ⌃⌥⌘H hides the app and takes every display to the Space before
+the guest's, since a full-screen Space stays on its display when its app
+hides.
 
-On the built-in panel macOS's full screen stops below the notch, so the
-mode the guest is given is the panel without the rows beside the notch, and
-the guest renders it pixel for pixel. The host sends no notch.
+On the built-in panel macOS's full screen stops below the notch, so its
+window is a borderless window above the menu bar that covers the whole
+panel, and the guest is given the whole panel and the notch's rectangle. The
+window sits on the panel's last desktop Space, moved there through the
+window server's private calls, so the panel needs a second desktop for macOS
+to keep one. While the settings or an alert is key, the window drops to the
+normal level and leaves them the front.
 
 ### Several displays
 

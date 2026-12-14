@@ -9,14 +9,19 @@ struct SpaceID: Hashable { let raw: Int }
 enum Spaces {
     private typealias ManagedSpaces = @convention(c) (Int32) -> Unmanaged<CFArray>?
     private typealias SpacesForWindows = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
+    private typealias MoveWindows = @convention(c) (Int32, CFArray, CFArray) -> Void
 
     private static let managedSpaces = WindowServer.symbol("CGSCopyManagedDisplaySpaces", as: ManagedSpaces.self)
     private static let spacesForWindows = WindowServer.symbol("CGSCopySpacesForWindows", as: SpacesForWindows.self)
+    private static let addWindows = WindowServer.symbol("CGSAddWindowsToSpaces", as: MoveWindows.self)
+    private static let removeWindows = WindowServer.symbol("CGSRemoveWindowsFromSpaces", as: MoveWindows.self)
     private static let allSpaces: Int32 = 7
+    private static let desktopType = 0
 
     struct Display {
         let shown: SpaceID
         let order: [SpaceID]
+        let desktops: [SpaceID]
     }
 
     private static func uuid(_ display: CGDirectDisplayID) -> String? {
@@ -29,15 +34,37 @@ enum Spaces {
               let d = all.first(where: { ($0["Display Identifier"] as? String) == uuid }),
               let shown = (d["Current Space"] as? [String: Any])?["ManagedSpaceID"] as? Int,
               let spaces = d["Spaces"] as? [[String: Any]] else { return nil }
-        return Display(shown: SpaceID(raw: shown),
-                       order: spaces.compactMap { ($0["ManagedSpaceID"] as? Int).map(SpaceID.init) })
+        func managedID(_ space: [String: Any]) -> SpaceID? { (space["ManagedSpaceID"] as? Int).map(SpaceID.init) }
+        return Display(shown: SpaceID(raw: shown), order: spaces.compactMap(managedID),
+                       desktops: spaces.filter { $0["type"] as? Int == desktopType }.compactMap(managedID))
     }
 
-    static func space(of window: NSWindow) -> SpaceID? {
+    private static func spaces(of window: NSWindow) -> [SpaceID] {
         guard let connection = WindowServer.connection, let spacesForWindows,
               let spaces = spacesForWindows(connection, allSpaces, [window.windowNumber] as CFArray)?
-                  .takeRetainedValue() as? [Int] else { return nil }
-        return spaces.first.map(SpaceID.init)
+                  .takeRetainedValue() as? [Int] else { return [] }
+        return spaces.map(SpaceID.init)
+    }
+
+    static func space(of window: NSWindow) -> SpaceID? { spaces(of: window).first }
+
+    /// Moves the window to the last desktop Space of its display. A window on
+    /// a desktop Space covers the whole panel, which full screen does not.
+    /// False while the window is on no Space, as right after it is ordered in.
+    static func moveToLastDesktop(_ window: ScreenWindow) -> Bool {
+        let previous = spaces(of: window)
+        guard !previous.isEmpty, let connection = WindowServer.connection, let addWindows, let removeWindows,
+              let display = display(window.display), let desktop = display.desktops.last else { return false }
+        if display.desktops.count < 2 {
+            NSLog("Underlay: display %u has one desktop; a second keeps macOS a desktop of its own", window.display)
+        }
+        let leaving = previous.filter { $0 != desktop }
+        if !leaving.isEmpty {
+            let numbers = [window.windowNumber] as CFArray
+            addWindows(connection, numbers, [desktop.raw] as CFArray)
+            removeWindows(connection, numbers, leaving.map(\.raw) as CFArray)
+        }
+        return true
     }
 
     /// How many Spaces right, or left when negative, `display` is from the

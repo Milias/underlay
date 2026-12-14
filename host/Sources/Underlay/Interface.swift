@@ -256,6 +256,7 @@ extension App: NSMenuDelegate {
         // Unhiding brings back only the windows that showed when the app
         // hid, not those of screens that came meanwhile.
         windows.values.filter { !$0.isVisible }.forEach { $0.orderFront(nil) }
+        windows.values.filter(\.coversNotch).forEach { $0.settleOnDesktop() }
         if !options.windowed { fullScreen.enter(Array(windows.values)) }
         if tripOnReturn {
             tripOnReturn = false

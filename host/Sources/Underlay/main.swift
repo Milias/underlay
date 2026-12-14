@@ -221,6 +221,10 @@ final class App: NSObject, NSApplicationDelegate {
             self?.releasePointer()
             if self?.away == false { self?.clipboard.leaving() }
         }
+        NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification,
+                                               object: nil, queue: .main) { [weak self] note in
+            self?.windows.values.forEach { $0.yield(to: note.object as? NSWindow) }
+        }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             self?.cameBack()
@@ -300,7 +304,7 @@ final class App: NSObject, NSApplicationDelegate {
         settings?.model.booted = bootedWith
         // underlayd's exit, not the socket closing, ends or restarts a boot.
         control.serve(onOpen: { [weak self] in
-            if let self { sendPlacements(slots.current()) }
+            if let self { sendNotch(); sendPlacements(slots.current()) }
             self?.power.resend()
             self?.prefs.resend()
             if let a = self?.firstAccount { self?.control.send(Proto.account(a)) }
@@ -386,6 +390,15 @@ final class App: NSObject, NSApplicationDelegate {
         vm = p
     }
 
+    /// Tells the guest, through its agent, which part of the built-in panel
+    /// the notch hides. A window (development) shows no notch.
+    func sendNotch() {
+        let notch = options.windowed ? nil : slots.current()[Screens.builtIn].flatMap(Screens.notch)
+        control.send(Proto.notch(scanout: UInt32(Screens.builtIn), x: UInt32(notch?.x ?? 0), y: 0,
+                                 width: UInt32(notch?.width ?? 0), height: UInt32(notch?.height ?? 0)))
+        if let notch { NSLog("Underlay: built-in notch %dx%d at %d", notch.width, notch.height, notch.x) }
+    }
+
     /// Tells the guest, through its agent, where the Mac's arrangement puts
     /// each present screen.
     func sendPlacements(_ screens: [Int: NSScreen]) {
@@ -413,6 +426,9 @@ final class App: NSObject, NSApplicationDelegate {
                 if let w = windows[slot] {
                     if options.windowed, modes[slot] != mode {
                         w.setFrame(screen.frame, display: true)
+                    } else if w.coversNotch, modes[slot] != mode || w.frame != screen.frame {
+                        w.setFrame(screen.frame, display: true)
+                        w.settleOnDesktop()
                     }
                     if modes[slot] != mode {
                         changes.append(state(slot, mode, on: true))
@@ -433,6 +449,7 @@ final class App: NSObject, NSApplicationDelegate {
         }
         if !changes.isEmpty {
             control.send(Proto.displays(changes))
+            sendNotch()
         }
         if arrangement(of: screens) != placements {
             sendPlacements(screens)
@@ -592,6 +609,11 @@ final class App: NSObject, NSApplicationDelegate {
         if !NSApp.isHidden {
             win.makeKeyAndOrderFront(nil)
             if !options.windowed { fullScreen.enter([win]) }
+            win.settleOnDesktop { [weak self, weak win] in
+                guard let self, let win else { return }
+                spaceTrip = SpaceTrip(windows: [win])
+                spaceTrip?.start()
+            }
         }
     }
 

@@ -147,6 +147,14 @@ enum Proto {
         return frame(.prefs, p)
     }
 
+    /// The notch of one scanout's screen in its pixels, origin top left;
+    /// zero height for none.
+    static func notch(scanout: UInt32, x: UInt32, y: UInt32, width: UInt32, height: UInt32) -> Data {
+        var p = Data()
+        for v in [scanout, x, y, width, height] { p.append(le: v) }
+        return frame(.notch, p)
+    }
+
     /// Where one scanout's screen is in the Mac's arrangement: its top left
     /// corner in the scanout's pixels, relative to the main display's.
     struct Placement: Equatable {
