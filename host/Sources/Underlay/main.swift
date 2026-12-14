@@ -420,7 +420,8 @@ final class App: NSObject, NSApplicationDelegate {
             let screen = screens[slot]
             if let screen {
                 let mode = Screens.mode(screen, edids: edids)
-                if let w = windows[slot], w.display != Screens.id(screen) {
+                if let w = windows[slot], w.display != Screens.id(screen)
+                    || w.coversNotch != ScreenWindow.coversNotch(screen, covering: !options.windowed) {
                     close(slot)
                 }
                 if let w = windows[slot] {

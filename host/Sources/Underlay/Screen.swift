@@ -237,13 +237,17 @@ final class ScreenWindow: NSWindow, NSWindowDelegate {
     /// included, on a desktop Space: macOS's full screen stops below the notch.
     let coversNotch: Bool
 
+    static func coversNotch(_ screen: NSScreen, covering: Bool) -> Bool {
+        covering && screen.safeAreaInsets.top > 0
+    }
+
     /// Covering windows go full screen, each on a Space of its own, except
     /// the one of a panel with a notch.
     init(screen: NSScreen, input: InputTranslator, capture: PointerCapture, covering: Bool) {
         view = ScreenView(frame: NSRect(origin: .zero, size: screen.frame.size), input: input, capture: capture,
                           covering: covering)
         display = Screens.id(screen)
-        coversNotch = covering && screen.safeAreaInsets.top > 0
+        coversNotch = Self.coversNotch(screen, covering: covering)
         let styleMask: NSWindow.StyleMask = coversNotch ? [.borderless] : covering
             ? [.titled, .resizable, .fullSizeContentView] : [.titled, .resizable, .closable, .miniaturizable]
         super.init(contentRect: screen.frame, styleMask: styleMask, backing: .buffered, defer: false)
