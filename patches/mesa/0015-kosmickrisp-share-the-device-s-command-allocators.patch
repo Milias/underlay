@@ -1,0 +1,280 @@
+Base: mesa-26.3.1 (fec8830) + 0010
+Generated-by: LLM
+
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_buffer.c b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+--- a/src/kosmickrisp/vulkan/kk_cmd_buffer.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_buffer.c
+@@ -58,7 +58,6 @@ kk_cmd_release_resources(struct kk_device *dev, struct kk_cmd_buffer *cmd)
+    util_dynarray_clear(&cmd->ts_stage_map);
+ }
+ 
+-/* Ends Metal command buffer recording and returns allocator to pool for reuse */
+ static void
+ end_recording(struct kk_cmd_buffer *cmd)
+ {
+@@ -67,11 +66,19 @@ end_recording(struct kk_cmd_buffer *cmd)
+ 
+    cs_end(cmd);
+    mtl_end_command_buffer(cmd->metal.cmd_buf);
+-   kk_cmd_pool_return_allocator(kk_cmd_buffer_pool(cmd), cmd->metal.allocator);
+-   cmd->metal.allocator = NULL;
++}
++
++static void
++release_allocators(struct kk_cmd_buffer *cmd)
++{
++   struct kk_device *dev = kk_cmd_buffer_device(cmd);
++
++   if (cmd->metal.allocator) {
++      kk_device_return_command_allocator(dev, cmd->metal.allocator);
++      cmd->metal.allocator = NULL;
++   }
+    if (cmd->metal.pre_gfx_allocator) {
+-      kk_cmd_pool_return_allocator(kk_cmd_buffer_pool(cmd),
+-                                   cmd->metal.pre_gfx_allocator);
++      kk_device_return_command_allocator(dev, cmd->metal.pre_gfx_allocator);
+       cmd->metal.pre_gfx_allocator = NULL;
+    }
+ }
+@@ -101,6 +108,7 @@ kk_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
+ 
+    /* Ensure closed command buffer for safe returns to pool */
+    end_recording(cmd);
++   release_allocators(cmd);
+    release_split_cmd_bufs(cmd);
+    util_dynarray_fini(&cmd->metal.cmd_bufs);
+    if (cmd->metal.cmd_buf)
+@@ -185,6 +193,7 @@ kk_reset_cmd_buffer_internal(struct kk_cmd_buffer *cmd)
+ 
+    /* Ensure closed command buffer so we can start it again */
+    end_recording(cmd);
++   release_allocators(cmd);
+    release_split_cmd_bufs(cmd);
+    kk_cmd_release_resources(dev, cmd);
+ 
+@@ -238,10 +247,9 @@ kk_BeginCommandBuffer(VkCommandBuffer commandBuffer,
+    cmd->one_time_submit =
+       pBeginInfo->flags & VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+ 
+-   /* vk_command_buffer_begin will reset the command buffer meaning the
+-    * allocator may be returned to the pool. Request a new one. */
+    if (cmd->metal.allocator == NULL) {
+-      cmd->metal.allocator = kk_cmd_pool_get_allocator(pool);
++      cmd->metal.allocator =
++         kk_device_get_command_allocator(kk_cmd_buffer_device(cmd));
+ 
+       if (cmd->metal.allocator == NULL)
+          goto fail_allocator;
+@@ -383,7 +391,8 @@ cs_get_pre_gfx_compute(struct kk_cmd_buffer *cmd)
+       struct kk_cmd_pool *pool = kk_cmd_buffer_pool(cmd);
+ 
+       if (cmd->metal.pre_gfx_allocator == NULL)
+-         cmd->metal.pre_gfx_allocator = kk_cmd_pool_get_allocator(pool);
++         cmd->metal.pre_gfx_allocator =
++            kk_device_get_command_allocator(kk_cmd_buffer_device(cmd));
+       if (cmd->metal.pre_gfx_allocator == NULL)
+          return cs_get_compute(cmd);
+ 
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_pool.c b/src/kosmickrisp/vulkan/kk_cmd_pool.c
+--- a/src/kosmickrisp/vulkan/kk_cmd_pool.c
++++ b/src/kosmickrisp/vulkan/kk_cmd_pool.c
+@@ -85,25 +85,6 @@ kk_cmd_pool_free_bo_list(struct kk_cmd_pool *pool, struct list_head *bos)
+    }
+ }
+ 
+-mtl_command_allocator *
+-kk_cmd_pool_get_allocator(struct kk_cmd_pool *pool)
+-{
+-   if (util_dynarray_num_elements(&pool->metal.free_allocators,
+-                                  mtl_command_allocator *) > 0u)
+-      return util_dynarray_pop(&pool->metal.free_allocators,
+-                               mtl_command_allocator *);
+-
+-   struct kk_device *dev = kk_cmd_pool_device(pool);
+-   return mtl_new_command_allocator(dev->mtl_handle);
+-}
+-
+-void
+-kk_cmd_pool_return_allocator(struct kk_cmd_pool *pool,
+-                             mtl_command_allocator *allocator)
+-{
+-   util_dynarray_append(&pool->metal.free_allocators, allocator);
+-}
+-
+ mtl_command_buffer *
+ kk_cmd_pool_get_cmd_buf(struct kk_cmd_pool *pool)
+ {
+@@ -151,7 +132,6 @@ kk_CreateCommandPool(VkDevice _device,
+       return result;
+    }
+ 
+-   pool->metal.free_allocators = UTIL_DYNARRAY_INIT;
+    pool->metal.free_cmd_bufs = UTIL_DYNARRAY_INIT;
+ 
+    list_inithead(&pool->free_bos);
+@@ -164,12 +144,6 @@ kk_CreateCommandPool(VkDevice _device,
+ static void
+ kk_cmd_pool_release_mtl_objects(struct kk_cmd_pool *pool)
+ {
+-   util_dynarray_foreach(&pool->metal.free_allocators, mtl_command_allocator *,
+-                         allocator) {
+-      mtl_release(*allocator);
+-   }
+-   util_dynarray_clear(&pool->metal.free_allocators);
+-
+    util_dynarray_foreach(&pool->metal.free_cmd_bufs, mtl_command_buffer *,
+                          cmd_buf) {
+       mtl_release(*cmd_buf);
+@@ -190,7 +164,6 @@ kk_DestroyCommandPool(VkDevice _device, VkCommandPool commandPool,
+    vk_command_pool_finish(&pool->vk);
+    kk_cmd_pool_destroy_bos(pool);
+    kk_cmd_pool_release_mtl_objects(pool);
+-   util_dynarray_fini(&pool->metal.free_allocators);
+    util_dynarray_fini(&pool->metal.free_cmd_bufs);
+    vk_free2(&device->vk.alloc, pAllocator, pool);
+ }
+diff --git a/src/kosmickrisp/vulkan/kk_cmd_pool.h b/src/kosmickrisp/vulkan/kk_cmd_pool.h
+--- a/src/kosmickrisp/vulkan/kk_cmd_pool.h
++++ b/src/kosmickrisp/vulkan/kk_cmd_pool.h
+@@ -34,7 +34,6 @@ struct kk_cmd_pool {
+    uint32_t num_free_bos;
+ 
+    struct {
+-      struct util_dynarray free_allocators;
+       struct util_dynarray free_cmd_bufs;
+    } metal;
+ };
+@@ -53,9 +52,6 @@ VkResult kk_cmd_pool_alloc_bo(struct kk_cmd_pool *pool,
+ 
+ void kk_cmd_pool_free_bo_list(struct kk_cmd_pool *pool, struct list_head *bos);
+ 
+-mtl_command_allocator *kk_cmd_pool_get_allocator(struct kk_cmd_pool *pool);
+-void kk_cmd_pool_return_allocator(struct kk_cmd_pool *pool,
+-                                  mtl_command_allocator *allocator);
+ mtl_command_buffer *kk_cmd_pool_get_cmd_buf(struct kk_cmd_pool *pool);
+ void kk_cmd_pool_return_cmd_buf(struct kk_cmd_pool *pool,
+                                 mtl_command_buffer *cmd_buf);
+diff --git a/src/kosmickrisp/vulkan/kk_device.c b/src/kosmickrisp/vulkan/kk_device.c
+--- a/src/kosmickrisp/vulkan/kk_device.c
++++ b/src/kosmickrisp/vulkan/kk_device.c
+@@ -253,6 +253,17 @@ kk_get_timestamp(struct vk_device *device, uint64_t *timestamp)
+    return VK_SUCCESS;
+ }
+ 
++static void
++kk_device_finish_command_allocators(struct kk_device *dev)
++{
++   util_dynarray_foreach(&dev->command_allocators.free,
++                         mtl_command_allocator *, allocator) {
++      mtl_release(*allocator);
++   }
++   util_dynarray_fini(&dev->command_allocators.free);
++   simple_mtx_destroy(&dev->command_allocators.mutex);
++}
++
+ VKAPI_ATTR VkResult VKAPI_CALL
+ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+                 const VkDeviceCreateInfo *pCreateInfo,
+@@ -306,6 +317,9 @@ kk_CreateDevice(VkPhysicalDevice physicalDevice,
+    if (dev->residency_set.handle == NULL)
+       goto fail_compiler;
+ 
++   simple_mtx_init(&dev->command_allocators.mutex, mtx_plain);
++   dev->command_allocators.free = UTIL_DYNARRAY_INIT;
++
+    if (pCreateInfo->queueCreateInfoCount > 0) {
+       result =
+          kk_queue_init(dev, &dev->queue, &pCreateInfo->pQueueCreateInfos[0], 0);
+@@ -353,6 +367,7 @@ fail_mem_cache:
+       dev->has_queue = false;
+    }
+ fail_vab_memory:
++   kk_device_finish_command_allocators(dev);
+    mtl_release(dev->residency_set.handle);
+    simple_mtx_destroy(&dev->residency_set.mutex);
+ fail_compiler:
+@@ -394,6 +409,8 @@ kk_DestroyDevice(VkDevice _device, const VkAllocationCallbacks *pAllocator)
+       dev->has_queue = false;
+    }
+ 
++   kk_device_finish_command_allocators(dev);
++
+    /* Release the residency set last once all BOs are released. */
+    mtl_release(dev->residency_set.handle);
+    simple_mtx_destroy(&dev->residency_set.mutex);
+@@ -468,6 +485,39 @@ kk_device_make_resources_resident(struct kk_device *dev)
+    simple_mtx_unlock(&dev->residency_set.mutex);
+ }
+ 
++mtl_command_allocator *
++kk_device_get_command_allocator(struct kk_device *dev)
++{
++   mtl_command_allocator *allocator = NULL;
++
++   simple_mtx_lock(&dev->command_allocators.mutex);
++   if (util_dynarray_num_elements(&dev->command_allocators.free,
++                                  mtl_command_allocator *) > 0u)
++      allocator = util_dynarray_pop(&dev->command_allocators.free,
++                                    mtl_command_allocator *);
++   simple_mtx_unlock(&dev->command_allocators.mutex);
++
++   return allocator ? allocator : mtl_new_command_allocator(dev->mtl_handle);
++}
++
++void
++kk_device_return_command_allocator(struct kk_device *dev,
++                                   mtl_command_allocator *allocator)
++{
++   mtl_command_allocator_reset(allocator);
++
++   simple_mtx_lock(&dev->command_allocators.mutex);
++   const bool keep = util_dynarray_num_elements(&dev->command_allocators.free,
++                                                mtl_command_allocator *) <
++                     KK_DEVICE_FREE_COMMAND_ALLOCATOR_MAX;
++   if (keep)
++      util_dynarray_append(&dev->command_allocators.free, allocator);
++   simple_mtx_unlock(&dev->command_allocators.mutex);
++
++   if (!keep)
++      mtl_release(allocator);
++}
++
+ /* VK_EXT_debug_utils */
+ VKAPI_ATTR VkResult VKAPI_CALL
+ kk_SetDebugUtilsObjectNameEXT(VkDevice device,
+diff --git a/src/kosmickrisp/vulkan/kk_device.h b/src/kosmickrisp/vulkan/kk_device.h
+--- a/src/kosmickrisp/vulkan/kk_device.h
++++ b/src/kosmickrisp/vulkan/kk_device.h
+@@ -33,6 +33,13 @@ struct kk_residency_set {
+    mtl_residency_set *handle;
+ };
+ 
++#define KK_DEVICE_FREE_COMMAND_ALLOCATOR_MAX 8
++
++struct kk_command_allocators {
++   simple_mtx_t mutex;
++   struct util_dynarray free;
++};
++
+ struct mtl_sampler_packed {
+    enum mtl_sampler_address_mode mode_u;
+    enum mtl_sampler_address_mode mode_v;
+@@ -93,6 +100,8 @@ struct kk_device {
+     * recording as required by Metal. */
+    struct kk_residency_set residency_set;
+ 
++   struct kk_command_allocators command_allocators;
++
+    struct kk_precompiled_cache precompiled_cache;
+ 
+    bool has_queue;
+@@ -125,6 +134,9 @@ void kk_device_add_buffer_to_residency_set(struct kk_device *dev,
+ void kk_device_remove_buffer_from_residency_set(struct kk_device *dev,
+                                                 mtl_buffer *buffer);
+ void kk_device_make_resources_resident(struct kk_device *dev);
++mtl_command_allocator *kk_device_get_command_allocator(struct kk_device *dev);
++void kk_device_return_command_allocator(struct kk_device *dev,
++                                        mtl_command_allocator *allocator);
+ 
+ /* Required to create a sampler */
+ mtl_sampler *kk_sampler_create(struct kk_device *dev,

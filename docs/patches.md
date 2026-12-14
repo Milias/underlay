@@ -8,7 +8,7 @@ applied to the base listed below.
 |---|---|---|---|
 | [libkrun](#libkrun) | `stable-1.19.x` at `9624b41` (v1.19.8) | 28 | `vendor/build.sh`, with `git am` |
 | [virglrenderer](#virglrenderer) | `main` at `b3a13ac` | 3 | `vendor/build.sh`, with `git am` |
-| [Mesa](#mesa-kosmickrisp) | `mesa-26.3.1` | 13 | `vendor/build.sh`, with `git apply` |
+| [Mesa](#mesa-kosmickrisp) | `mesa-26.3.1` | 15 | `vendor/build.sh`, with `git apply` |
 | [Linux](#linux-kernel) | Arch Linux ARM's `linux-aarch64` 7.3.8 | 8 | `guest/kernel/PKGBUILD` |
 
 ## libkrun
@@ -122,6 +122,13 @@ Only KosmicKrisp is built:
 | `0001` Linear colour attachments | Allows colour attachments on linear images and rejects input attachments on them instead. |
 | `0011` Padded linear images | Validates the row pitch from virglrenderer `0003` and uses it for the Metal texture, memory requirements and subresource layout. This prevents a 740-pixel Chromium window with 3,072-byte rows from being read as 2,960-byte rows. See the [row pitch tests](../tests/mesa/README.md). |
 | `0013` Preserve push descriptors | Gives internal blits and resolves private descriptor storage so the next draw still samples the application’s texture. The [pixel tests](../tests/mesa/README.md#push-descriptors-across-internal-transfers) cover pending and uploaded descriptors. Adapted from [Steamac 0122](https://github.com/fxgl/steamac/blob/82976cf1ccc9bc8444e8c585bbbd5fc8dadd029c/host/kosmickrisp/patches/0122-kk-isolate-meta-push-descriptors.patch). |
+
+### Memory
+
+| Patch | Purpose | Measured effect |
+|---|---|---|
+| `0014` Surplus command buffers | A command pool keeps at most 32 free Metal command buffers and releases the rest. Previously it kept every one it made until it was destroyed. | — |
+| `0015` Shared command allocators | A command buffer holds its MTL4 command allocators from `vkBeginCommandBuffer` until it is reset, then returns them to its device, which resets them, keeps 8 and releases the rest. Previously every command pool kept its own allocators until it was destroyed. An allocator keeps the most memory it ever held, about 2.3 MB once it has encoded a render pass, and Zink keeps a command pool for every batch it has had in flight at once, until the GL context is destroyed. | 100 command pools reset after one render pass each: 8 allocators held, down from 100 |
 
 ### Draw performance
 
