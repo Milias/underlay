@@ -8,7 +8,7 @@ applied to the base listed below.
 |---|---|---|---|
 | [libkrun](#libkrun) | `stable-1.19.x` at `9624b41` (v1.19.8) | 18 | `vendor/build.sh`, with `git am` |
 | [virglrenderer](#virglrenderer) | `main` at `b3a13ac` | 1 | `vendor/build.sh`, with `git am` |
-| [Mesa](#mesa-kosmickrisp) | `mesa-26.3.1` | 9 | `vendor/build.sh`, with `git apply` |
+| [Mesa](#mesa-kosmickrisp) | `mesa-26.3.1` | 11 | `vendor/build.sh`, with `git apply` |
 | [Linux](#linux-kernel) | Arch Linux ARM's `linux-aarch64` 7.3.8 | 6 | `guest/kernel/PKGBUILD` |
 
 ## libkrun
@@ -94,6 +94,13 @@ Only KosmicKrisp is built:
 | Patch | Purpose |
 |---|---|
 | `0001` Linear colour attachments | Allows colour attachments on linear images and rejects input attachments on them instead. |
+
+### Memory
+
+| Patch | Purpose | Measured effect |
+|---|---|---|
+| `0010` Surplus command buffers | A command pool keeps at most 32 free Metal command buffers and releases the rest. Previously it kept every one it made until it was destroyed. | — |
+| `0011` Shared command allocators | A command buffer holds its MTL4 command allocators from `vkBeginCommandBuffer` until it is reset, then returns them to its device, which resets them, keeps 8 and releases the rest. Previously every command pool kept its own allocators until it was destroyed. An allocator keeps the most memory it ever held, about 2.3 MB once it has encoded a render pass, and Zink keeps a command pool for every batch it has had in flight at once, until the GL context is destroyed. | 100 command pools reset after one render pass each: 8 allocators held, down from 100 |
 
 ### Draw performance
 
