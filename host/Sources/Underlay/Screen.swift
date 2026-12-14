@@ -293,8 +293,9 @@ final class ScreenWindow: NSWindow, NSWindowDelegate {
     func windowDidFailToEnterFullScreen(_ window: NSWindow) { fullScreenSettled(self) }
 
     /// While the guest is in front nothing of macOS shows: no Dock and no
-    /// menu bar. Mission Control still switches Spaces (KeyTap leaves it
-    /// Ctrl-Left and Ctrl-Right), and the app's own chords are the way out.
+    /// menu bar. Mission Control still switches Spaces (the app's
+    /// Ctrl-Opt-Cmd-Left and Ctrl-Opt-Cmd-Right ask it to), and the app's own
+    /// chords are the way out.
     func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposed: NSApplication.PresentationOptions)
         -> NSApplication.PresentationOptions {
         [.fullScreen, .hideDock, .hideMenuBar]

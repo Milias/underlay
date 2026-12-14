@@ -225,7 +225,7 @@ extension App: NSMenuDelegate {
     }
 
     /// Whether every display shows the guest: none has moved to a Space of
-    /// macOS's (Mission Control's Ctrl-Left and Ctrl-Right).
+    /// macOS's (Ctrl-Opt-Cmd-Left and Ctrl-Opt-Cmd-Right).
     var guestOnEveryDisplay: Bool { windows.values.allSatisfy(\.isOnActiveSpace) }
 
     /// While a display shows a Space of macOS's, macOS has the pointer and

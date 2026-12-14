@@ -77,6 +77,7 @@ Control-Option-Command:
 | ⌃⌥⌘R | Restart Linux |
 | ⌃⌥⌘Q | Shut Linux down and quit |
 | ⌃⌥⌘F | Show or hide the frame rate overlay |
+| ⌃⌥⌘←, ⌃⌥⌘→ | Switch the display under the pointer one Space left or right. Plain Ctrl-Left and Ctrl-Right go to Linux. |
 
 Holding Control-Option-Command shows this list on screen.
 

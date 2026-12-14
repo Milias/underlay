@@ -529,6 +529,7 @@ private struct KeysTab: View {
                 key("R", "Restart Linux")
                 key("Q", "Shut Linux down and quit")
                 key("F", "Frame rate and stutter")
+                key("← →", "Switch Space under the pointer")
             } header: {
                 Text("Keys that stay with Underlay")
             } footer: {

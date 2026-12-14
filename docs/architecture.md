@@ -163,8 +163,10 @@ layer. Moving the pointer does not make the guest render a frame.
 ### Full screen and the notch
 
 Each external display's window is a macOS full-screen window on a Space of
-its own, so Mission Control lists the guest's screens and Ctrl-Left and
-Ctrl-Right reach them like any full-screen app's. The window's presentation
+its own, so Mission Control lists the guest's screens and switching Spaces
+reaches them like any full-screen app's. ⌃⌥⌘← and ⌃⌥⌘→ switch the
+display under the pointer, since plain Ctrl-Left and Ctrl-Right go to the
+guest, where they move by words. The window's presentation
 options hide the menu bar and the Dock. The app enters full screen one
 window after another, since macOS can drop a transition that starts while
 another runs. ⌃⌥⌘H hides the app and takes every display to the Space before

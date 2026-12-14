@@ -17,6 +17,8 @@ enum Spaces {
     private static let removeWindows = WindowServer.symbol("CGSRemoveWindowsFromSpaces", as: MoveWindows.self)
     private static let allSpaces: Int32 = 7
     private static let desktopType = 0
+    private static let postedEventMarker: Int64 = 0x5350_4143
+    private static let heldChord: CGEventFlags = [.maskControl, .maskAlternate, .maskCommand]
 
     struct Display {
         let shown: SpaceID
@@ -77,6 +79,24 @@ enum Spaces {
         return to + offset - from
     }
 
+    /// Whether `event` is one of the Ctrl-arrows `move` posts, which the key
+    /// tap leaves to macOS.
+    static func isPosted(_ event: CGEvent) -> Bool {
+        event.getIntegerValueField(.eventSourceUserData) == postedEventMarker
+    }
+
+    /// Runs `act` once Ctrl, Opt and Cmd are all released, since Mission
+    /// Control drops keys that arrive while the chord that asked for them is
+    /// held. The returned timer cancels the wait.
+    @discardableResult
+    static func afterRelease(_ act: @escaping () -> Void) -> Timer {
+        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { timer in
+            guard CGEventSource.flagsState(.hidSystemState).isDisjoint(with: heldChord) else { return }
+            timer.invalidate()
+            act()
+        }
+    }
+
     /// Mission Control's Ctrl-Right, or Ctrl-Left for negative `steps`, on
     /// the display the cursor is on when Mission Control reads them.
     static func move(_ steps: Int) {
@@ -85,6 +105,7 @@ enum Spaces {
             for down in [true, false] {
                 let key = CGEvent(keyboardEventSource: nil, virtualKey: arrow, keyDown: down)
                 key?.flags = [.maskControl, .maskSecondaryFn, .maskNumericPad]
+                key?.setIntegerValueField(.eventSourceUserData, value: postedEventMarker)
                 key?.post(tap: .cghidEventTap)
             }
         }
@@ -108,7 +129,6 @@ final class SpaceTrip {
     private var timeout: Timer?
 
     private static let triesPerDisplay = 3
-    private static let chord: CGEventFlags = [.maskControl, .maskAlternate, .maskCommand]
 
     init(windows: [ScreenWindow], offset: Int = 0) {
         waiting = windows
@@ -121,15 +141,7 @@ final class SpaceTrip {
         observer = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.arrived() }
-        afterRelease()
-    }
-
-    private func afterRelease() {
-        guard CGEventSource.flagsState(.hidSystemState).isDisjoint(with: Self.chord) else {
-            timeout = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: false) { [weak self] _ in self?.afterRelease() }
-            return
-        }
-        next()
+        timeout = Spaces.afterRelease { [weak self] in self?.next() }
     }
 
     /// The display still on its way, or the next one not on its window's

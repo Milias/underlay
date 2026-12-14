@@ -642,7 +642,8 @@ final class App: NSObject, NSApplicationDelegate {
     /// and quits (again: stops it at once), H hides Underlay to get back to
     /// macOS, U takes every display to the guest's Space, comma opens the settings, S suspends the guest, R restarts
     /// it, F shows or hides the stutter figures, T starts and ends a frame
-    /// trace.
+    /// trace, Left and Right switch the display the cursor is on one Space
+    /// left or right, as Mission Control's Ctrl-Left and Ctrl-Right.
     func chord(_ e: NSEvent) -> Bool {
         // macOS's lock chord, which the guest does not get.
         if e.keyCode == 0x0C, e.modifierFlags.intersection([.control, .option, .command, .shift]) == [.control, .command] {
@@ -653,7 +654,7 @@ final class App: NSObject, NSApplicationDelegate {
         // The list of these has done its work, or was not wanted.
         escapeTimer?.invalidate()
         escapeTimer = nil
-        let ours: Set<UInt16> = [0x0C, 0x04, 0x20, 0x2B, 0x01, 0x0F, 0x03, 0x11]
+        let ours: Set<UInt16> = [0x0C, 0x04, 0x20, 0x2B, 0x01, 0x0F, 0x03, 0x11, 0x7B, 0x7C]
         guard ours.contains(e.keyCode) else { return false }
         // A held chord repeats; one press is one act.
         guard !e.isARepeat else { return true }
@@ -680,6 +681,9 @@ final class App: NSObject, NSApplicationDelegate {
             toggleHUD()
         case 0x11:
             toggleTrace()
+        case 0x7B, 0x7C:
+            let steps = e.keyCode == 0x7C ? 1 : -1
+            Spaces.afterRelease { Spaces.move(steps) }
         default:
             return false
         }
