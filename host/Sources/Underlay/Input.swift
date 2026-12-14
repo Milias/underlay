@@ -87,7 +87,8 @@ enum Evdev {
 }
 
 /// Wheel and two-finger scrolling as high-resolution wheel steps, 120 to a
-/// notch. macOS has already applied natural scrolling.
+/// notch, in the device's own direction: macOS's natural scrolling is undone
+/// here and the guest applies the Mac's setting once.
 ///
 /// macOS multiplies a wheel's delta by its own acceleration, and no field of
 /// the event keeps the count before it. A wheel event counts as one click,
@@ -104,8 +105,9 @@ struct WheelSteps {
 
     mutating func events(_ e: NSEvent) -> [Proto.Event] {
         let precise = e.hasPreciseScrollingDeltas
-        if e.scrollingDeltaX != 0 { remainder.x += steps(e.scrollingDeltaX, precise: precise) }
-        if e.scrollingDeltaY != 0 { remainder.y += steps(e.scrollingDeltaY, precise: precise) }
+        let deviceSign = e.isDirectionInvertedFromDevice ? -1.0 : 1.0
+        if e.scrollingDeltaX != 0 { remainder.x += steps(deviceSign * e.scrollingDeltaX, precise: precise) }
+        if e.scrollingDeltaY != 0 { remainder.y += steps(deviceSign * e.scrollingDeltaY, precise: precise) }
         let hx = remainder.x.rounded(.towardZero), hy = remainder.y.rounded(.towardZero)
         remainder.x -= hx
         remainder.y -= hy
