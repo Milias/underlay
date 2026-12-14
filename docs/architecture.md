@@ -174,7 +174,7 @@ hides.
 On the built-in panel macOS's full screen stops below the notch, so its
 window is a borderless window above the menu bar that covers the whole
 panel, and the guest is given the whole panel and the notch's rectangle. The
-window sits on the panel's last desktop Space, moved there through the
+window sits on the panel's leftmost desktop Space, moved there through the
 window server's private calls, so the panel needs a second desktop for macOS
 to keep one. While the settings or an alert is key, the window drops to the
 normal level and leaves them the front.

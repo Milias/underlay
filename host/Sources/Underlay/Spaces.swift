@@ -48,13 +48,13 @@ enum Spaces {
 
     static func space(of window: NSWindow) -> SpaceID? { spaces(of: window).first }
 
-    /// Moves the window to the last desktop Space of its display. A window on
+    /// Moves the window to the leftmost desktop Space of its display. A window on
     /// a desktop Space covers the whole panel, which full screen does not.
     /// False while the window is on no Space, as right after it is ordered in.
-    static func moveToLastDesktop(_ window: ScreenWindow) -> Bool {
+    static func moveToFirstDesktop(_ window: ScreenWindow) -> Bool {
         let previous = spaces(of: window)
         guard !previous.isEmpty, let connection = WindowServer.connection, let addWindows, let removeWindows,
-              let display = display(window.display), let desktop = display.desktops.last else { return false }
+              let display = display(window.display), let desktop = display.desktops.first else { return false }
         if display.desktops.count < 2 {
             NSLog("Underlay: display %u has one desktop; a second keeps macOS a desktop of its own", window.display)
         }

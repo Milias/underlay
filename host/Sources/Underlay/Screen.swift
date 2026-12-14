@@ -269,12 +269,12 @@ final class ScreenWindow: NSWindow, NSWindowDelegate {
         }
     }
 
-    /// Moves the window to its display's last desktop Space, and then calls
+    /// Moves the window to its display's leftmost desktop Space, and then calls
     /// `placed`. The window is on no Space until a moment after it is ordered
     /// in, so this asks again until it is.
     func settleOnDesktop(triesLeft: Int = 40, placed: @escaping () -> Void = {}) {
         guard coversNotch, isVisible, triesLeft > 0 else { return }
-        if Spaces.moveToLastDesktop(self) { return placed() }
+        if Spaces.moveToFirstDesktop(self) { return placed() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             self?.settleOnDesktop(triesLeft: triesLeft - 1, placed: placed)
         }
