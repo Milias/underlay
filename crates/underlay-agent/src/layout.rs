@@ -27,10 +27,13 @@ struct Wanted<'a> {
 }
 
 /// The outputs that are not where the arrangement puts them. A placement is
-/// in the scanout's pixels, so the layout position is that over the output's
-/// scale, and the layout starts at the top left of the outputs there are.
-/// An output is the one of the scanout `scanouts` says it is.
+/// in the scanout's pixels, and the whole arrangement is shrunk by the
+/// smallest scale there is, so an output scaled more than another shrinks
+/// within its screen's place instead of over a neighbor. The layout starts at
+/// the top left of the outputs there are. An output is the one of the scanout
+/// `scanouts` says it is.
 pub fn moves(placements: &[Placement], outputs: &[Output], scanouts: &Scanouts) -> Vec<Move> {
+    let shrink = outputs.iter().map(|output| output.scale).fold(f64::INFINITY, f64::min);
     let wanted: Vec<Wanted> = outputs
         .iter()
         .filter_map(|output| {
@@ -39,8 +42,8 @@ pub fn moves(placements: &[Placement], outputs: &[Output], scanouts: &Scanouts) 
                 .find(|p| scanouts.output(p.scanout) == Some(output.name.as_str()))?;
             Some(Wanted {
                 output,
-                x: (placement.x as f64 / output.scale).round() as i32,
-                y: (placement.y as f64 / output.scale).round() as i32,
+                x: (placement.x as f64 / shrink).round() as i32,
+                y: (placement.y as f64 / shrink).round() as i32,
             })
         })
         .collect();

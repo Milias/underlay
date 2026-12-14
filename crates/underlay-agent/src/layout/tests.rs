@@ -50,6 +50,13 @@ fn a_two_by_two_of_scaled_monitors_is_laid_out_in_logical_pixels() {
 }
 
 #[test]
+fn a_panel_scaled_more_than_the_monitors_above_it_stays_below_them() {
+    let placements = [at(1, 0, 0), at(2, 3840, 0), at(0, 2344, 2216)];
+    let outputs = [output(1, 1.0, 0, 0), output(2, 1.0, 3840, 0), output(0, 1.5, 0, 0)];
+    assert_eq!(moves(&placements, &outputs, &scanouts()), [mv(0, 2344, 2216)]);
+}
+
+#[test]
 fn the_layout_starts_at_the_origin_whatever_the_main_display() {
     let placements = [at(1, -3840, -500), at(2, 0, 0)];
     let outputs = [output(1, 1.0, 0, 0), output(2, 1.0, 0, 0)];
