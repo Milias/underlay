@@ -12,9 +12,9 @@ SHM handles for guest mapping alongside Apple ones. The mapping is undone
 when the resource is unreffed, after the guest has unmapped the blob.
 ---
  src/devices/src/virtio/gpu/virtio_gpu.rs |  6 ++++-
- src/rutabaga_gfx/src/rutabaga_core.rs    | 15 ++++++++++-
- src/rutabaga_gfx/src/virgl_renderer.rs   | 32 ++++++++++++++++++------
- 3 files changed, 44 insertions(+), 9 deletions(-)
+ src/rutabaga_gfx/src/rutabaga_core.rs    | 12 +++++++++++-
+ src/rutabaga_gfx/src/virgl_renderer.rs   | 31 ++++++++++++++++++------
+ 3 files changed, 40 insertions(+), 9 deletions(-)
 
 diff --git a/src/devices/src/virtio/gpu/virtio_gpu.rs b/src/devices/src/virtio/gpu/virtio_gpu.rs
 index 174c04e..2db6e6e 100644
@@ -44,7 +44,7 @@ diff --git a/src/rutabaga_gfx/src/rutabaga_core.rs b/src/rutabaga_gfx/src/rutaba
 index f5b349a..795c520 100644
 --- a/src/rutabaga_gfx/src/rutabaga_core.rs
 +++ b/src/rutabaga_gfx/src/rutabaga_core.rs
-@@ -651,10 +651,23 @@ impl Rutabaga {
+@@ -651,10 +651,20 @@ impl Rutabaga {
              .get_mut(&self.default_component)
              .ok_or(RutabagaError::InvalidComponent)?;
  
@@ -54,14 +54,11 @@ index f5b349a..795c520 100644
              .remove(&resource_id)
              .ok_or(RutabagaError::InvalidResourceId)?;
  
-+        // An shm blob's map_ptr is our own mapping of its fd (see
-+        // VirglRenderer::map_ptr); the guest has unmapped the blob by now.
++        // SAFETY: map_ptr is the mapping VirglRenderer::map_ptr made of the
++        // blob's shm fd with this size; the guest has unmapped the blob by now.
 +        #[cfg(target_os = "macos")]
-+        if let (Some(ptr), Some(handle)) = (resource.map_ptr, resource.handle.as_ref()) {
-+            if handle.handle_type == RUTABAGA_MEM_HANDLE_TYPE_SHM && resource.size > 0 {
-+                // SAFETY: mapped once with this size at blob creation, unused from here.
-+                unsafe { libc::munmap(ptr as *mut libc::c_void, resource.size as usize) };
-+            }
++        if let Some(ptr) = resource.map_ptr {
++            unsafe { libc::munmap(ptr as *mut libc::c_void, resource.size as usize) };
 +        }
 +        #[cfg(not(target_os = "macos"))]
 +        let _ = resource;
@@ -73,14 +70,13 @@ diff --git a/src/rutabaga_gfx/src/virgl_renderer.rs b/src/rutabaga_gfx/src/virgl
 index a2627ca..7592ecb 100644
 --- a/src/rutabaga_gfx/src/virgl_renderer.rs
 +++ b/src/rutabaga_gfx/src/virgl_renderer.rs
-@@ -358,13 +358,31 @@ impl VirglRenderer {
+@@ -358,13 +358,30 @@ impl VirglRenderer {
          Err(RutabagaError::Unsupported)
      }
  
 +    /// Upstream virglrenderer on macOS backs host-visible memory with POSIX
 +    /// shm and exports blobs as shm fds. Map the fd here; the address is what
-+    /// the VMM hands to hv_vm_map. The mapping lives as long as the process,
-+    /// which is as long as the guest can map the blob.
++    /// the VMM hands to hv_vm_map; Rutabaga::unref_resource unmaps it.
      #[cfg(target_os = "macos")]
 -    fn map_ptr(&self, resource_id: u32) -> RutabagaResult<u64> {
 -        let mut map_ptr = 0;
@@ -111,7 +107,7 @@ index a2627ca..7592ecb 100644
      }
  
      fn query(&self, resource_id: u32) -> RutabagaResult<Resource3DInfo> {
-@@ -682,7 +700,7 @@ impl RutabagaComponent for VirglRenderer {
+@@ -682,7 +699,7 @@ impl RutabagaComponent for VirglRenderer {
                  blob_flags: resource_create_blob.blob_flags,
                  map_info: self.map_info(resource_id).ok(),
                  #[cfg(target_os = "macos")]
