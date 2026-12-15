@@ -1,0 +1,941 @@
+From b875fc5d5e9025fc7b9a1457f813a139fcf90b59 Mon Sep 17 00:00:00 2001
+From: underlay <underlay@localhost>
+Date: Tue, 15 Dec 2026 13:29:46 +0100
+Subject: [PATCH] snd: the Mac's output volume and mute as the card's controls
+
+The card had no control elements, so the guest's sound server scaled the
+samples in software before the Mac applied its own volume: two volumes
+that multiplied, with nothing joining them.
+
+On macOS the device offers VIRTIO_SND_F_CTLS and two elements, a
+"Master Playback Volume" from 0 to 100 and a "Master Playback Switch",
+which ALSA and PipeWire take for the card's mixer. They read and set the
+main volume and mute of the Mac's default output, the values its menu bar
+shows. A listener on those and on the default output itself wakes the
+worker, which tells the guest of a change in an event buffer the guest
+gave the event queue, now kept instead of dropped. A device without a main
+volume, such as a display's HDMI output, reads as full and unmuted, and a
+write to it fails.
+---
+ src/devices/src/virtio/snd/audio_backends.rs  |   2 +
+ .../virtio/snd/audio_backends/coreaudio.rs    |   2 +-
+ .../src/virtio/snd/audio_backends/volume.rs   | 264 ++++++++++++++++++
+ src/devices/src/virtio/snd/controls.rs        | 129 +++++++++
+ src/devices/src/virtio/snd/device.rs          |   9 +
+ src/devices/src/virtio/snd/mod.rs             |  16 ++
+ src/devices/src/virtio/snd/virtio_sound.rs    | 119 +++++++-
+ src/devices/src/virtio/snd/worker.rs          | 167 ++++++++++-
+ 8 files changed, 703 insertions(+), 5 deletions(-)
+ create mode 100644 src/devices/src/virtio/snd/audio_backends/volume.rs
+ create mode 100644 src/devices/src/virtio/snd/controls.rs
+
+diff --git a/src/devices/src/virtio/snd/audio_backends.rs b/src/devices/src/virtio/snd/audio_backends.rs
+index 254132d..b8ea7fb 100644
+--- a/src/devices/src/virtio/snd/audio_backends.rs
++++ b/src/devices/src/virtio/snd/audio_backends.rs
+@@ -3,6 +3,8 @@
+ 
+ #[cfg(target_os = "macos")]
+ mod coreaudio;
++#[cfg(target_os = "macos")]
++pub(super) mod volume;
+ #[cfg(not(target_os = "macos"))]
+ mod pipewire;
+ 
+diff --git a/src/devices/src/virtio/snd/audio_backends/coreaudio.rs b/src/devices/src/virtio/snd/audio_backends/coreaudio.rs
+index 1f142a6..e8ff045 100644
+--- a/src/devices/src/virtio/snd/audio_backends/coreaudio.rs
++++ b/src/devices/src/virtio/snd/audio_backends/coreaudio.rs
+@@ -135,7 +135,7 @@ extern "C" {
+     fn AudioOutputUnitStop(unit: AudioUnit) -> OSStatus;
+ }
+ 
+-const fn fourcc(s: &[u8; 4]) -> u32 {
++pub(super) const fn fourcc(s: &[u8; 4]) -> u32 {
+     u32::from_be_bytes(*s)
+ }
+ 
+diff --git a/src/devices/src/virtio/snd/audio_backends/volume.rs b/src/devices/src/virtio/snd/audio_backends/volume.rs
+new file mode 100644
+index 0000000..bb9a4e3
+--- /dev/null
++++ b/src/devices/src/virtio/snd/audio_backends/volume.rs
+@@ -0,0 +1,264 @@
++// The volume and mute of the Mac's default output, as its menu bar shows
++// them, and an eventfd written whenever either changes or the default
++// output becomes another device. A device without a main volume, such as a
++// display's HDMI output, has neither to read or set.
++// SPDX-License-Identifier: Apache-2.0 or BSD-3-Clause
++
++use std::{ffi::c_void, ptr};
++
++use log::error;
++use utils::eventfd::EventFd;
++
++use super::coreaudio::fourcc;
++
++type AudioObjectID = u32;
++type OSStatus = i32;
++
++#[repr(C)]
++struct PropertyAddress {
++    selector: u32,
++    scope: u32,
++    element: u32,
++}
++
++type Listener = unsafe extern "C" fn(AudioObjectID, u32, *const PropertyAddress, *mut c_void) -> OSStatus;
++
++#[link(name = "CoreAudio", kind = "framework")]
++extern "C" {
++    fn AudioObjectGetPropertyData(
++        object: AudioObjectID,
++        address: *const PropertyAddress,
++        qualifier_size: u32,
++        qualifier: *const c_void,
++        size: *mut u32,
++        data: *mut c_void,
++    ) -> OSStatus;
++    fn AudioObjectSetPropertyData(
++        object: AudioObjectID,
++        address: *const PropertyAddress,
++        qualifier_size: u32,
++        qualifier: *const c_void,
++        size: u32,
++        data: *const c_void,
++    ) -> OSStatus;
++    fn AudioObjectAddPropertyListener(
++        object: AudioObjectID,
++        address: *const PropertyAddress,
++        listener: Listener,
++        client: *mut c_void,
++    ) -> OSStatus;
++    fn AudioObjectRemovePropertyListener(
++        object: AudioObjectID,
++        address: *const PropertyAddress,
++        listener: Listener,
++        client: *mut c_void,
++    ) -> OSStatus;
++}
++
++// The main volume is the audio hardware service's, which the menu bar and
++// the volume keys set: one value for a device of any number of channels.
++#[link(name = "AudioToolbox", kind = "framework")]
++extern "C" {
++    fn AudioHardwareServiceGetPropertyData(
++        object: AudioObjectID,
++        address: *const PropertyAddress,
++        qualifier_size: u32,
++        qualifier: *const c_void,
++        size: *mut u32,
++        data: *mut c_void,
++    ) -> OSStatus;
++    fn AudioHardwareServiceSetPropertyData(
++        object: AudioObjectID,
++        address: *const PropertyAddress,
++        qualifier_size: u32,
++        qualifier: *const c_void,
++        size: u32,
++        data: *const c_void,
++    ) -> OSStatus;
++    fn AudioHardwareServiceAddPropertyListener(
++        object: AudioObjectID,
++        address: *const PropertyAddress,
++        listener: Listener,
++        client: *mut c_void,
++    ) -> OSStatus;
++    fn AudioHardwareServiceRemovePropertyListener(
++        object: AudioObjectID,
++        address: *const PropertyAddress,
++        listener: Listener,
++        client: *mut c_void,
++    ) -> OSStatus;
++}
++
++const SYSTEM_OBJECT: AudioObjectID = 1;
++const ELEMENT_MAIN: u32 = 0;
++const DEFAULT_OUTPUT: PropertyAddress = PropertyAddress {
++    selector: fourcc(b"dOut"),
++    scope: fourcc(b"glob"),
++    element: ELEMENT_MAIN,
++};
++const MAIN_VOLUME: PropertyAddress = PropertyAddress {
++    selector: fourcc(b"vmvc"),
++    scope: fourcc(b"outp"),
++    element: ELEMENT_MAIN,
++};
++const MUTE: PropertyAddress = PropertyAddress {
++    selector: fourcc(b"mute"),
++    scope: fourcc(b"outp"),
++    element: ELEMENT_MAIN,
++};
++
++unsafe extern "C" fn changed(
++    _object: AudioObjectID,
++    _addresses: u32,
++    _address: *const PropertyAddress,
++    client: *mut c_void,
++) -> OSStatus {
++    // SAFETY: the client is the Box'd EventFd of a MacVolume, which removes
++    // this listener before it drops the box.
++    if let Err(e) = unsafe { &*(client as *const EventFd) }.write(1) {
++        error!("snd: telling the worker the Mac's volume changed: {e}");
++    }
++    0
++}
++
++pub struct MacVolume {
++    changed: Box<EventFd>,
++    device: AudioObjectID,
++}
++
++impl MacVolume {
++    /// Follows the default output, writing `notify` on every change.
++    pub fn new(notify: EventFd) -> Self {
++        let mut volume = MacVolume {
++            changed: Box::new(notify),
++            device: 0,
++        };
++        // SAFETY: a static address and the listener's documented signature;
++        // Drop removes it.
++        let status = unsafe {
++            AudioObjectAddPropertyListener(SYSTEM_OBJECT, &DEFAULT_OUTPUT, changed, volume.client())
++        };
++        if status != 0 {
++            error!("snd: following the Mac's default output: OSStatus {status}");
++        }
++        volume.follow_default();
++        volume
++    }
++
++    fn client(&self) -> *mut c_void {
++        &*self.changed as *const EventFd as *mut c_void
++    }
++
++    /// Listens to the default output's volume and mute, if it changed.
++    pub fn follow_default(&mut self) {
++        let mut device: AudioObjectID = 0;
++        let mut size = size_of::<AudioObjectID>() as u32;
++        // SAFETY: an out buffer of the size passed.
++        let status = unsafe {
++            AudioObjectGetPropertyData(
++                SYSTEM_OBJECT,
++                &DEFAULT_OUTPUT,
++                0,
++                ptr::null(),
++                &mut size,
++                &mut device as *mut AudioObjectID as *mut c_void,
++            )
++        };
++        if status != 0 || device == self.device {
++            return;
++        }
++        self.unlisten();
++        self.device = device;
++        // SAFETY: as in new; unlisten removes them.
++        unsafe {
++            AudioHardwareServiceAddPropertyListener(device, &MAIN_VOLUME, changed, self.client());
++            AudioObjectAddPropertyListener(device, &MUTE, changed, self.client());
++        }
++    }
++
++    fn unlisten(&self) {
++        if self.device == 0 {
++            return;
++        }
++        // SAFETY: the listeners follow_default added for this device.
++        unsafe {
++            AudioHardwareServiceRemovePropertyListener(self.device, &MAIN_VOLUME, changed, self.client());
++            AudioObjectRemovePropertyListener(self.device, &MUTE, changed, self.client());
++        }
++    }
++
++    /// From 0 to 1; None when the device has no main volume.
++    pub fn volume(&self) -> Option<f32> {
++        let mut value: f32 = 0.0;
++        let mut size = size_of::<f32>() as u32;
++        // SAFETY: an out buffer of the size passed.
++        let status = unsafe {
++            AudioHardwareServiceGetPropertyData(
++                self.device,
++                &MAIN_VOLUME,
++                0,
++                ptr::null(),
++                &mut size,
++                &mut value as *mut f32 as *mut c_void,
++            )
++        };
++        (status == 0).then_some(value)
++    }
++
++    pub fn set_volume(&self, value: f32) -> bool {
++        // SAFETY: an in buffer of the size passed.
++        let status = unsafe {
++            AudioHardwareServiceSetPropertyData(
++                self.device,
++                &MAIN_VOLUME,
++                0,
++                ptr::null(),
++                size_of::<f32>() as u32,
++                &value as *const f32 as *const c_void,
++            )
++        };
++        status == 0
++    }
++
++    /// None when the device has no mute.
++    pub fn muted(&self) -> Option<bool> {
++        let mut value: u32 = 0;
++        let mut size = size_of::<u32>() as u32;
++        // SAFETY: an out buffer of the size passed.
++        let status = unsafe {
++            AudioObjectGetPropertyData(
++                self.device,
++                &MUTE,
++                0,
++                ptr::null(),
++                &mut size,
++                &mut value as *mut u32 as *mut c_void,
++            )
++        };
++        (status == 0).then_some(value != 0)
++    }
++
++    pub fn set_muted(&self, muted: bool) -> bool {
++        let value = u32::from(muted);
++        // SAFETY: an in buffer of the size passed.
++        let status = unsafe {
++            AudioObjectSetPropertyData(
++                self.device,
++                &MUTE,
++                0,
++                ptr::null(),
++                size_of::<u32>() as u32,
++                &value as *const u32 as *const c_void,
++            )
++        };
++        status == 0
++    }
++}
++
++impl Drop for MacVolume {
++    fn drop(&mut self) {
++        self.unlisten();
++        // SAFETY: the listener new added.
++        unsafe { AudioObjectRemovePropertyListener(SYSTEM_OBJECT, &DEFAULT_OUTPUT, changed, self.client()) };
++    }
++}
+diff --git a/src/devices/src/virtio/snd/controls.rs b/src/devices/src/virtio/snd/controls.rs
+new file mode 100644
+index 0000000..bfb8591
+--- /dev/null
++++ b/src/devices/src/virtio/snd/controls.rs
+@@ -0,0 +1,129 @@
++// The card's control elements: the Mac's output volume and its mute, as a
++// "Master Playback Volume" and a "Master Playback Switch", which ALSA and
++// PipeWire take for the card's own mixer.
++// SPDX-License-Identifier: Apache-2.0 or BSD-3-Clause
++
++use utils::eventfd::EventFd;
++
++use super::audio_backends::volume::MacVolume;
++use super::virtio_sound::*;
++
++pub const COUNT: u32 = 2;
++const VOLUME: u32 = 0;
++const SWITCH: u32 = 1;
++const VOLUME_STEPS: u32 = 100;
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++struct Values {
++    volume: u32,
++    on: bool,
++}
++
++/// At a volume of zero the Mac is muted, as its own slider does, since the device's lowest volume
++/// is still audible. The switch then holds the guest's own setting, which PipeWire writes back
++/// after every volume it sets.
++pub struct Controls {
++    mac: MacVolume,
++    switch_on: bool,
++    told: Values,
++}
++
++impl Controls {
++    pub fn new(notify: EventFd) -> Self {
++        let mut controls = Controls {
++            mac: MacVolume::new(notify),
++            switch_on: true,
++            told: Values {
++                volume: 0,
++                on: true,
++            },
++        };
++        controls.changed();
++        controls
++    }
++
++    pub fn info(id: u32) -> Option<VirtioSoundCtlInfo> {
++        let (role, kind, max, name): (u32, u32, u32, &[u8]) = match id {
++            VOLUME => (
++                VIRTIO_SND_CTL_ROLE_VOLUME,
++                VIRTIO_SND_CTL_TYPE_INTEGER,
++                VOLUME_STEPS,
++                b"Master Playback Volume",
++            ),
++            SWITCH => (VIRTIO_SND_CTL_ROLE_MUTE, VIRTIO_SND_CTL_TYPE_BOOLEAN, 1, b"Master Playback Switch"),
++            _ => return None,
++        };
++        let mut info = VirtioSoundCtlInfo {
++            role: role.into(),
++            kind: kind.into(),
++            access: ((1 << VIRTIO_SND_CTL_ACCESS_READ) | (1 << VIRTIO_SND_CTL_ACCESS_WRITE)).into(),
++            count: 1.into(),
++            max: max.into(),
++            step: 1.into(),
++            ..Default::default()
++        };
++        info.name[..name.len()].copy_from_slice(name);
++        Some(info)
++    }
++
++    pub fn read(&self, id: u32) -> Option<u32> {
++        let now = self.values();
++        match id {
++            VOLUME => Some(now.volume),
++            SWITCH => Some(u32::from(now.on)),
++            _ => None,
++        }
++    }
++
++    /// False when the id is unknown or the Mac's device has no such control.
++    pub fn write(&mut self, id: u32, value: u32) -> bool {
++        let done = match id {
++            VOLUME => {
++                let volume = value.min(VOLUME_STEPS);
++                self.mac.set_volume(volume as f32 / VOLUME_STEPS as f32)
++                    && self.mac.set_muted(!self.switch_on || volume == 0)
++            }
++            SWITCH => {
++                self.switch_on = value != 0;
++                self.mac.set_muted(!self.switch_on || self.volume() == 0)
++            }
++            _ => return false,
++        };
++        self.told = self.values();
++        done
++    }
++
++    /// The controls whose values the Mac changed since the guest last heard.
++    pub fn changed(&mut self) -> Vec<u32> {
++        self.mac.follow_default();
++        let now = self.values();
++        self.switch_on = now.on;
++        let mut ids = Vec::new();
++        if now.volume != self.told.volume {
++            ids.push(VOLUME);
++        }
++        if now.on != self.told.on {
++            ids.push(SWITCH);
++        }
++        self.told = now;
++        ids
++    }
++
++    fn volume(&self) -> u32 {
++        self.mac
++            .volume()
++            .map_or(VOLUME_STEPS, |v| (v.clamp(0.0, 1.0) * VOLUME_STEPS as f32).round() as u32)
++    }
++
++    fn values(&self) -> Values {
++        let volume = self.volume();
++        Values {
++            volume,
++            on: if volume == 0 {
++                self.switch_on
++            } else {
++                !self.mac.muted().unwrap_or(false)
++            },
++        }
++    }
++}
+diff --git a/src/devices/src/virtio/snd/device.rs b/src/devices/src/virtio/snd/device.rs
+index 4607790..18c6805 100644
+--- a/src/devices/src/virtio/snd/device.rs
++++ b/src/devices/src/virtio/snd/device.rs
+@@ -12,7 +12,15 @@ use super::{defs, defs::uapi, Error};
+ use crate::virtio::{DeviceState, InterruptTransport};
+ 
+ // Supported features.
++#[cfg(not(target_os = "macos"))]
+ pub(crate) const AVAIL_FEATURES: u64 = 1 << uapi::VIRTIO_F_VERSION_1 as u64;
++#[cfg(target_os = "macos")]
++pub(crate) const AVAIL_FEATURES: u64 =
++    (1 << uapi::VIRTIO_F_VERSION_1 as u64) | (1 << super::virtio_sound::VIRTIO_SND_F_CTLS as u64);
++#[cfg(not(target_os = "macos"))]
++const CONTROLS: u32 = 0;
++#[cfg(target_os = "macos")]
++const CONTROLS: u32 = super::controls::COUNT;
+ 
+ pub struct Snd {
+     pub(crate) avail_features: u64,
+@@ -72,6 +80,7 @@ impl VirtioDevice for Snd {
+             jacks: 0.into(),
+             streams: 2.into(),
+             chmaps: 1.into(),
++            controls: CONTROLS.into(),
+         };
+ 
+         let config_slice = config.as_slice();
+diff --git a/src/devices/src/virtio/snd/mod.rs b/src/devices/src/virtio/snd/mod.rs
+index 5ec9932..c12fa39 100644
+--- a/src/devices/src/virtio/snd/mod.rs
++++ b/src/devices/src/virtio/snd/mod.rs
+@@ -4,6 +4,8 @@ use std::{
+ };
+ 
+ mod audio_backends;
++#[cfg(target_os = "macos")]
++mod controls;
+ mod device;
+ pub mod stream;
+ #[allow(dead_code)]
+@@ -203,6 +205,13 @@ pub enum ControlMessageKind {
+     PcmStart = 0x0104,
+     PcmStop = 0x0105,
+     ChmapInfo = 0x0200,
++    CtlInfo = 0x0300,
++    CtlEnumItems = 0x0301,
++    CtlRead = 0x0302,
++    CtlWrite = 0x0303,
++    CtlTlvRead = 0x0304,
++    CtlTlvWrite = 0x0305,
++    CtlTlvCommand = 0x0306,
+ }
+ 
+ impl TryFrom<u32> for ControlMessageKind {
+@@ -219,6 +228,13 @@ impl TryFrom<u32> for ControlMessageKind {
+             VIRTIO_SND_R_PCM_START => Self::PcmStart,
+             VIRTIO_SND_R_PCM_STOP => Self::PcmStop,
+             VIRTIO_SND_R_CHMAP_INFO => Self::ChmapInfo,
++            VIRTIO_SND_R_CTL_INFO => Self::CtlInfo,
++            VIRTIO_SND_R_CTL_ENUM_ITEMS => Self::CtlEnumItems,
++            VIRTIO_SND_R_CTL_READ => Self::CtlRead,
++            VIRTIO_SND_R_CTL_WRITE => Self::CtlWrite,
++            VIRTIO_SND_R_CTL_TLV_READ => Self::CtlTlvRead,
++            VIRTIO_SND_R_CTL_TLV_WRITE => Self::CtlTlvWrite,
++            VIRTIO_SND_R_CTL_TLV_COMMAND => Self::CtlTlvCommand,
+             other => return Err(InvalidControlMessage(other)),
+         })
+     }
+diff --git a/src/devices/src/virtio/snd/virtio_sound.rs b/src/devices/src/virtio/snd/virtio_sound.rs
+index a666b3f..710e352 100644
+--- a/src/devices/src/virtio/snd/virtio_sound.rs
++++ b/src/devices/src/virtio/snd/virtio_sound.rs
+@@ -1,5 +1,5 @@
+ // SPDX-License-Identifier: Apache-2.0 or BSD-3-Clause
+-use vm_memory::{ByteValued, Le32, Le64};
++use vm_memory::{ByteValued, Le16, Le32, Le64};
+ 
+ // virtqueues
+ 
+@@ -27,6 +27,38 @@ pub const VIRTIO_SND_R_PCM_STOP: u32 = 0x0105;
+ 
+ pub const VIRTIO_SND_R_CHMAP_INFO: u32 = 0x0200;
+ 
++// control element request types
++
++pub const VIRTIO_SND_R_CTL_INFO: u32 = 0x0300;
++pub const VIRTIO_SND_R_CTL_ENUM_ITEMS: u32 = 0x0301;
++pub const VIRTIO_SND_R_CTL_READ: u32 = 0x0302;
++pub const VIRTIO_SND_R_CTL_WRITE: u32 = 0x0303;
++pub const VIRTIO_SND_R_CTL_TLV_READ: u32 = 0x0304;
++pub const VIRTIO_SND_R_CTL_TLV_WRITE: u32 = 0x0305;
++pub const VIRTIO_SND_R_CTL_TLV_COMMAND: u32 = 0x0306;
++
++// control element event types
++
++pub const VIRTIO_SND_EVT_CTL_NOTIFY: u32 = 0x1200;
++
++// device feature bits
++
++pub const VIRTIO_SND_F_CTLS: u32 = 0;
++
++// control element roles, value types, access rights and event reasons
++
++pub const VIRTIO_SND_CTL_ROLE_VOLUME: u32 = 1;
++pub const VIRTIO_SND_CTL_ROLE_MUTE: u32 = 2;
++pub const VIRTIO_SND_CTL_TYPE_BOOLEAN: u32 = 0;
++pub const VIRTIO_SND_CTL_TYPE_INTEGER: u32 = 1;
++pub const VIRTIO_SND_CTL_ACCESS_READ: u32 = 0;
++pub const VIRTIO_SND_CTL_ACCESS_WRITE: u32 = 1;
++pub const VIRTIO_SND_CTL_EVT_MASK_VALUE: u16 = 0;
++
++/// The size of `struct virtio_snd_ctl_value`, a union whose `integer`
++/// member is 128 `__le32`.
++pub const VIRTIO_SND_CTL_VALUE_SIZE: usize = 512;
++
+ // jack event types
+ 
+ pub const VIRTIO_SND_EVT_JACK_CONNECTED: u32 = 0x1000;
+@@ -161,6 +193,8 @@ pub struct VirtioSoundConfig {
+     pub streams: Le32,
+     /// total number of all available channel maps
+     pub chmaps: Le32,
++    /// total number of all available control elements (VIRTIO_SND_F_CTLS)
++    pub controls: Le32,
+ }
+ 
+ // SAFETY: The layout of the structure is fixed and can be initialized by
+@@ -208,6 +242,86 @@ pub struct VirtioSoundQueryInfo {
+ // reading its content from byte array.
+ unsafe impl ByteValued for VirtioSoundQueryInfo {}
+ 
++/// Control element request header
++#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
++#[repr(C)]
++pub struct VirtioSoundCtlHeader {
++    /// request type (VIRTIO_SND_R_CTL_*)
++    pub hdr: VirtioSoundHeader,
++    /// control element identifier from 0 to controls - 1
++    pub control_id: Le32,
++}
++// SAFETY: The layout of the structure is fixed and can be initialized by
++// reading its content from byte array.
++unsafe impl ByteValued for VirtioSoundCtlHeader {}
++
++/// Control element response information
++#[derive(Copy, Clone, Debug, PartialEq, Eq)]
++#[repr(C)]
++pub struct VirtioSoundCtlInfo {
++    pub hdr: VirtioSoundInfo,
++    /// VIRTIO_SND_CTL_ROLE_*
++    pub role: Le32,
++    /// VIRTIO_SND_CTL_TYPE_*
++    pub kind: Le32,
++    /// bit map of 1 << VIRTIO_SND_CTL_ACCESS_*
++    pub access: Le32,
++    /// members in the element's value
++    pub count: Le32,
++    /// index for an element whose name is not unique
++    pub index: Le32,
++    pub name: [u8; 44],
++    /// the value union is aligned for its 64-bit members
++    pub padding: [u8; 4],
++    /// for an integer element: its minimum, maximum and step
++    pub min: Le32,
++    pub max: Le32,
++    pub step: Le32,
++    pub value_padding: [u8; 12],
++}
++// SAFETY: The layout of the structure is fixed and can be initialized by
++// reading its content from byte array.
++unsafe impl ByteValued for VirtioSoundCtlInfo {}
++
++const _: () = assert!(size_of::<VirtioSoundConfig>() == 16);
++const _: () = assert!(size_of::<VirtioSoundCtlHeader>() == 8);
++const _: () = assert!(size_of::<VirtioSoundCtlInfo>() == 96);
++const _: () = assert!(size_of::<VirtioSoundCtlEvent>() == 8);
++
++impl Default for VirtioSoundCtlInfo {
++    fn default() -> Self {
++        Self {
++            hdr: VirtioSoundInfo::default(),
++            role: 0.into(),
++            kind: 0.into(),
++            access: 0.into(),
++            count: 0.into(),
++            index: 0.into(),
++            name: [0; 44],
++            padding: [0; 4],
++            min: 0.into(),
++            max: 0.into(),
++            step: 0.into(),
++            value_padding: [0; 12],
++        }
++    }
++}
++
++/// Control element event notification
++#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
++#[repr(C)]
++pub struct VirtioSoundCtlEvent {
++    /// VIRTIO_SND_EVT_CTL_NOTIFY
++    pub hdr: VirtioSoundHeader,
++    /// control element identifier from 0 to controls - 1
++    pub control_id: Le16,
++    /// bit map of 1 << VIRTIO_SND_CTL_EVT_MASK_*
++    pub mask: Le16,
++}
++// SAFETY: The layout of the structure is fixed and can be initialized by
++// reading its content from byte array.
++unsafe impl ByteValued for VirtioSoundCtlEvent {}
++
+ /// Virtio Sound response common information header
+ #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+ #[repr(C)]
+@@ -354,7 +468,8 @@ mod tests {
+ 
+         let debug_output = format!("{:?}", val);
+         let expected_debug =
+-            "VirtioSoundConfig { jacks: Le32(0), streams: Le32(0), chmaps: Le32(0) }".to_string();
++            "VirtioSoundConfig { jacks: Le32(0), streams: Le32(0), chmaps: Le32(0), controls: Le32(0) }"
++                .to_string();
+         assert_eq!(debug_output, expected_debug);
+ 
+         let val = VirtioSoundHeader::default();
+diff --git a/src/devices/src/virtio/snd/worker.rs b/src/devices/src/virtio/snd/worker.rs
+index b0434b3..9ccf9cb 100644
+--- a/src/devices/src/virtio/snd/worker.rs
++++ b/src/devices/src/virtio/snd/worker.rs
+@@ -6,10 +6,12 @@ use std::{result, thread};
+ 
+ use utils::epoll::{ControlOperation, Epoll, EpollEvent, EventSet};
+ use utils::eventfd::EventFd;
+-use vm_memory::{ByteValued, Bytes, GuestMemoryMmap};
++use vm_memory::{ByteValued, Bytes, GuestAddress, GuestMemoryMmap, Le32};
+ 
+ use super::super::DeviceQueue;
+ use super::audio_backends::{alloc_audio_backend, AudioBackend};
++#[cfg(target_os = "macos")]
++use super::controls::{Controls, COUNT as CONTROLS};
+ use super::defs::{CTL_INDEX, EVT_INDEX, QUEUE_INDEXES, RXQ_INDEX, TXQ_INDEX};
+ use super::stream::{Error as StreamError, Stream};
+ use super::virtio_sound::{
+@@ -18,6 +20,11 @@ use super::virtio_sound::{
+     VIRTIO_SND_D_OUTPUT, VIRTIO_SND_S_BAD_MSG, VIRTIO_SND_S_IO_ERR, VIRTIO_SND_S_NOT_SUPP,
+     VIRTIO_SND_S_OK,
+ };
++#[cfg(target_os = "macos")]
++use super::virtio_sound::{
++    VirtioSoundCtlEvent, VirtioSoundCtlHeader, VIRTIO_SND_CTL_EVT_MASK_VALUE, VIRTIO_SND_CTL_VALUE_SIZE,
++    VIRTIO_SND_EVT_CTL_NOTIFY,
++};
+ use super::{
+     BackendType, Direction, Error, VirtioSoundChmapInfo, VirtioSoundJackInfo, Vring,
+     VIRTIO_SND_CHMAP_FL, VIRTIO_SND_CHMAP_FR, VIRTIO_SND_CHMAP_MAX_SIZE, VIRTIO_SND_CHMAP_NONE,
+@@ -37,6 +44,10 @@ pub struct SndWorker {
+     jacks: Arc<RwLock<Vec<VirtioSoundJackInfo>>>,
+     audio_backend: RwLock<Box<dyn AudioBackend + Send + Sync>>,
+     stop_fd: EventFd,
++    #[cfg(target_os = "macos")]
++    controls: Mutex<Controls>,
++    #[cfg(target_os = "macos")]
++    controls_changed: EventFd,
+ }
+ 
+ impl SndWorker {
+@@ -95,6 +106,11 @@ impl SndWorker {
+             queue_events.push(dq.event);
+         }
+ 
++        #[cfg(target_os = "macos")]
++        let controls_changed = EventFd::new(utils::eventfd::EFD_NONBLOCK).unwrap();
++        #[cfg(target_os = "macos")]
++        let controls = Mutex::new(Controls::new(controls_changed.try_clone().unwrap()));
++
+         Self {
+             vrings,
+             queue_events,
+@@ -106,6 +122,10 @@ impl SndWorker {
+             chmaps,
+             audio_backend,
+             stop_fd,
++            #[cfg(target_os = "macos")]
++            controls,
++            #[cfg(target_os = "macos")]
++            controls_changed,
+         }
+     }
+ 
+@@ -139,6 +159,17 @@ impl SndWorker {
+             )
+             .unwrap();
+ 
++        #[cfg(target_os = "macos")]
++        let controls_fd = self.controls_changed.as_raw_fd();
++        #[cfg(target_os = "macos")]
++        epoll
++            .ctl(
++                ControlOperation::Add,
++                controls_fd,
++                &EpollEvent::new(EventSet::IN, controls_fd as u64),
++            )
++            .unwrap();
++
+         loop {
+             let mut epoll_events = vec![EpollEvent::new(EventSet::empty(), 0); 32];
+             match epoll.wait(epoll_events.len(), -1, epoll_events.as_mut_slice()) {
+@@ -156,6 +187,8 @@ impl SndWorker {
+                                 let _ = self.stop_fd.read();
+                                 return;
+                             }
++                            #[cfg(target_os = "macos")]
++                            EventSet::IN if source == controls_fd => self.notify_controls(),
+                             _ => {
+                                 log::warn!(
+                                     "Received unknown event: {event_set:?} from fd: {source:?}"
+@@ -176,6 +209,10 @@ impl SndWorker {
+         if let Err(e) = self.queue_events[queue_index].read() {
+             error!("Failed to get queue event: {e:?}");
+         }
++        #[cfg(target_os = "macos")]
++        if queue_index == EVT_INDEX {
++            return;
++        }
+ 
+         let vring_lock = &self.vrings[queue_index];
+ 
+@@ -344,6 +381,86 @@ impl SndWorker {
+             ControlMessageKind::JackRemap => {
+                 resp.code = VIRTIO_SND_S_NOT_SUPP.into();
+             }
++            #[cfg(target_os = "macos")]
++            ControlMessageKind::CtlInfo => {
++                if descriptors.len() != 3 {
++                    return Err(Error::UnexpectedDescriptorCount(descriptors.len()));
++                } else if !descriptors[2].is_write_only() {
++                    return Err(Error::UnexpectedReadableDescriptor(2));
++                }
++                let request = self
++                    .mem
++                    .read_obj::<VirtioSoundQueryInfo>(desc_request.addr)
++                    .map_err(|_| Error::DescriptorReadFailed)?;
++                let start_id = u32::from(request.start_id);
++                match start_id.checked_add(request.count.into()) {
++                    Some(end) if end <= CONTROLS => {
++                        let mut buf = vec![];
++                        for id in start_id..end {
++                            buf.extend_from_slice(Controls::info(id).unwrap().as_slice());
++                        }
++                        let desc_response = &descriptors[2];
++                        self.mem
++                            .write_slice(&buf, desc_response.addr)
++                            .map_err(|_| Error::DescriptorWriteFailed)?;
++                        used_len += desc_response.len;
++                    }
++                    _ => resp.code = VIRTIO_SND_S_BAD_MSG.into(),
++                }
++            }
++            #[cfg(target_os = "macos")]
++            ControlMessageKind::CtlRead => {
++                let request = self
++                    .mem
++                    .read_obj::<VirtioSoundCtlHeader>(desc_request.addr)
++                    .map_err(|_| Error::DescriptorReadFailed)?;
++                let header = size_of::<VirtioSoundHeader>();
++                match self.controls.lock().unwrap().read(request.control_id.into()) {
++                    Some(value) if desc_hdr.len as usize >= header + VIRTIO_SND_CTL_VALUE_SIZE => {
++                        let mut buf = [0u8; VIRTIO_SND_CTL_VALUE_SIZE];
++                        buf[..4].copy_from_slice(&value.to_le_bytes());
++                        self.mem
++                            .write_slice(&buf, GuestAddress(desc_hdr.addr.0 + header as u64))
++                            .map_err(|_| Error::DescriptorWriteFailed)?;
++                        used_len += desc_hdr.len;
++                    }
++                    _ => resp.code = VIRTIO_SND_S_BAD_MSG.into(),
++                }
++            }
++            #[cfg(target_os = "macos")]
++            ControlMessageKind::CtlWrite => {
++                let header = size_of::<VirtioSoundCtlHeader>();
++                if (desc_request.len as usize) < header + size_of::<Le32>() {
++                    resp.code = VIRTIO_SND_S_BAD_MSG.into();
++                } else {
++                    let request = self
++                        .mem
++                        .read_obj::<VirtioSoundCtlHeader>(desc_request.addr)
++                        .map_err(|_| Error::DescriptorReadFailed)?;
++                    let value = self
++                        .mem
++                        .read_obj::<Le32>(GuestAddress(desc_request.addr.0 + header as u64))
++                        .map_err(|_| Error::DescriptorReadFailed)?;
++                    if !self
++                        .controls
++                        .lock()
++                        .unwrap()
++                        .write(request.control_id.into(), value.into())
++                    {
++                        resp.code = VIRTIO_SND_S_IO_ERR.into();
++                    }
++                }
++            }
++            #[cfg(not(target_os = "macos"))]
++            ControlMessageKind::CtlInfo | ControlMessageKind::CtlRead | ControlMessageKind::CtlWrite => {
++                resp.code = VIRTIO_SND_S_NOT_SUPP.into();
++            }
++            ControlMessageKind::CtlEnumItems
++            | ControlMessageKind::CtlTlvRead
++            | ControlMessageKind::CtlTlvWrite
++            | ControlMessageKind::CtlTlvCommand => {
++                resp.code = VIRTIO_SND_S_NOT_SUPP.into();
++            }
+             ControlMessageKind::PcmInfo => {
+                 if descriptors.len() != 3 {
+                     log::error!("a PCM_INFO request should have three descriptors total.");
+@@ -531,6 +648,50 @@ impl SndWorker {
+         Ok(())
+     }
+ 
++    /// Tells the guest of each control the Mac changed, in the event buffers its driver queued
++    /// without a notification.
++    #[cfg(target_os = "macos")]
++    fn notify_controls(&self) {
++        let _ = self.controls_changed.read();
++        let mut controls = self.controls.lock().unwrap();
++        let ids = controls.changed();
++        if ids.is_empty() {
++            return;
++        }
++        let mut vring = self.vrings[EVT_INDEX].lock().unwrap();
++        for id in ids {
++            let Some(head) = vring.queue.pop(&self.mem) else {
++                log::warn!("snd: no event buffer to tell the guest control {id} changed");
++                break;
++            };
++            if !head.is_write_only() || (head.len as usize) < size_of::<VirtioSoundCtlEvent>() {
++                error!("snd: an event buffer of {} bytes the device cannot write", head.len);
++                if let Err(e) = vring.queue.add_used(&self.mem, head.index, 0) {
++                    error!("snd: returning an event buffer: {e}");
++                }
++                break;
++            }
++            let event = VirtioSoundCtlEvent {
++                hdr: VirtioSoundHeader {
++                    code: VIRTIO_SND_EVT_CTL_NOTIFY.into(),
++                },
++                control_id: (id as u16).into(),
++                mask: (1 << VIRTIO_SND_CTL_EVT_MASK_VALUE).into(),
++            };
++            if let Err(e) = self.mem.write_obj(event, head.addr) {
++                error!("snd: writing a control event: {e}");
++                continue;
++            }
++            if let Err(e) = vring
++                .queue
++                .add_used(&self.mem, head.index, size_of::<VirtioSoundCtlEvent>() as u32)
++            {
++                error!("snd: returning a control event: {e}");
++            }
++        }
++        vring.signal_used_queue();
++    }
++
+     fn process_io(
+         &self,
+         vring_lock: &Arc<Mutex<Vring>>,
+@@ -639,7 +800,9 @@ impl SndWorker {
+         if !stream_ids.is_empty() {
+             let b = self.audio_backend.read().unwrap();
+             for id in stream_ids {
+-                b.write(id).unwrap();
++                if let Err(e) = b.write(id) {
++                    log::warn!("snd: stream {id} took a buffer it cannot play: {e}");
++                }
+             }
+         }
+ 
+-- 
+2.56.1
+
