@@ -208,7 +208,7 @@ final class ScreenView: NSView {
     override func otherMouseDown(with e: NSEvent) { button(e, down: true) }
     override func otherMouseUp(with e: NSEvent) { button(e, down: false) }
     override func scrollWheel(with e: NSEvent) {
-        if capture.on { capture.scroll(e) } else { input.scroll(e) }
+        if capture.on { capture.scroll(e) } else if !capture.scrolledByContacts(e) { input.scroll(e) }
     }
 
     override func touchesBegan(with e: NSEvent) { if capture.on { capture.touches(e, in: self) } }
