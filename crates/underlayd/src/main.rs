@@ -10,6 +10,7 @@ mod control;
 mod display;
 mod forward;
 mod diskkey;
+mod fdlimit;
 mod hostopen;
 mod input;
 mod krun;
@@ -259,6 +260,7 @@ fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args = Args::parse();
     let shares = shares::parse(&args.shares, &args.shares_ro)?;
+    log::info!("open files: up to {}", fdlimit::raise_to_kernel_cap()?);
     if args.displays.len() > underlay_proto::MAX_SCANOUTS as usize {
         bail!("at most {} displays", underlay_proto::MAX_SCANOUTS);
     }
