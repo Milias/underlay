@@ -133,6 +133,39 @@ fn inputs(sock: &Path) -> Option<Vec<Input>> {
     )
 }
 
+#[derive(Deserialize)]
+struct Libinput {
+    natural_scroll: Option<String>,
+    accel_profile: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ScrollReply {
+    #[serde(rename = "type")]
+    kind: String,
+    libinput: Option<Libinput>,
+}
+
+/// Whether every pointer sway has moves on libinput's flat profile and,
+/// with `natural`, every touchpad and pointer scrolls naturally as it says;
+/// None if sway could not be asked.
+pub fn scrolling_matches(sock: &Path, natural: Option<bool>) -> Option<bool> {
+    let reply = request(sock, Message::GetInputs, "").ok()?;
+    let replies: Vec<ScrollReply> = serde_json::from_slice(&reply).ok()?;
+    let flat = replies
+        .iter()
+        .filter(|r| r.kind == "pointer")
+        .filter_map(|r| r.libinput.as_ref()?.accel_profile.as_deref())
+        .all(|profile| profile == "flat");
+    let wanted = natural.map(|natural| if natural { "enabled" } else { "disabled" });
+    let natural = replies
+        .iter()
+        .filter(|r| r.kind == "touchpad" || r.kind == "pointer")
+        .filter_map(|r| r.libinput.as_ref()?.natural_scroll.as_deref())
+        .all(|state| wanted.is_none_or(|wanted| state == wanted));
+    Some(flat && natural)
+}
+
 /// The Mac's arrangement, which each sway's outputs are put in, and the
 /// pointers onto them.
 #[derive(Clone)]

@@ -6,9 +6,9 @@
 //! Scrolling belongs to each compositor, which sets libinput's natural
 //! scrolling from its own configuration. Every two seconds the agent looks
 //! at the compositors running and sets theirs to the Mac's, trackpads and
-//! mice alike: Hyprland through its socket (checked each time, so a
-//! configuration reload does not undo it), sway through its IPC once per
-//! instance, KWin and GNOME through the session bus, as the session's user
+//! mice alike: Hyprland through its socket and sway through its IPC,
+//! checked each time, so a configuration reload does not undo it; KWin and
+//! GNOME through the session bus, as the session's user
 //! (`underlay-agent scroll`), once per session bus. Others keep their own
 //! setting.
 //!
@@ -43,8 +43,6 @@ const ASK_AGAIN: Duration = Duration::from_secs(10);
 #[derive(Default)]
 struct Inner {
     prefs: Option<Prefs>,
-    /// sway sockets already told, with what.
-    sway: HashMap<PathBuf, Option<bool>>,
     /// Hyprland sockets whose mouse is flat already.
     hyprland: Vec<PathBuf>,
     /// Session buses already told, with what, by the socket's inode (a new
@@ -97,11 +95,9 @@ impl Follow {
                 inner.hyprland.push(sock);
             }
         }
-        let sway = crate::sway::sockets();
-        inner.sway.retain(|s, _| sway.contains(s));
-        for sock in sway {
-            if inner.sway.get(&sock) != Some(&natural) && sway_scroll(&sock, natural) {
-                inner.sway.insert(sock, natural);
+        for sock in crate::sway::sockets() {
+            if crate::sway::scrolling_matches(&sock, natural) == Some(false) {
+                sway_scroll(&sock, natural);
             }
         }
         for (bus, uid, inode) in session_buses() {
@@ -298,15 +294,13 @@ fn hyprland_flat_mouse(sock: &Path) -> bool {
     told
 }
 
-fn sway_scroll(sock: &Path, natural: Option<bool>) -> bool {
+fn sway_scroll(sock: &Path, natural: Option<bool>) {
     let mut cmd = "input type:pointer accel_profile flat".to_owned();
     if let Some(natural) = natural {
         let state = if natural { "enabled" } else { "disabled" };
         cmd += &format!("; input type:touchpad natural_scroll {state}; input type:pointer natural_scroll {state}");
     }
-    let told = crate::sway::command(sock, &cmd);
-    if told {
+    if crate::sway::command(sock, &cmd) {
         eprintln!("natural scrolling {natural:?}, mouse flat, in sway at {}", sock.display());
     }
-    told
 }
