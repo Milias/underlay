@@ -126,7 +126,11 @@ impl Control {
                             p.shown(scanout, seq, host_time_ns, period_ns);
                         }
                     }
-                    Frame::Displays(states) => displays.update(&states),
+                    Frame::Displays(states) => {
+                        for scanout in displays.update(&states) {
+                            agent.unplug(scanout);
+                        }
+                    }
                     Frame::Wake => agent.set_time(),
                     Frame::Notch(n) => agent.notch(n),
                     Frame::Placements(list) => agent.placements(list),

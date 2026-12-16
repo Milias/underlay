@@ -53,6 +53,8 @@ mod touch;
 #[cfg(target_os = "linux")]
 mod unlock;
 #[cfg(target_os = "linux")]
+mod unplugs;
+#[cfg(target_os = "linux")]
 mod suspend;
 #[cfg(target_os = "linux")]
 mod sway;

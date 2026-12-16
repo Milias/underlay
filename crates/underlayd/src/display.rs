@@ -32,8 +32,6 @@ use std::time::{Duration, Instant};
 use underlay_proto::{DisplayState, EDID_BASE_LEN};
 use underlay_proto::display::RING;
 
-const REPLUG_TIMEOUT: Duration = Duration::from_secs(2);
-
 /// Which scanouts have a display, shared between the control socket, which
 /// the app updates it from, and libkrun, which asks when woken.
 pub struct Displays {
@@ -44,23 +42,16 @@ pub struct Displays {
 
 struct States {
     current: Vec<DisplayState>,
-    replugs: Vec<Option<Replug>>,
-    replugs_started: u64,
+    replugs: Vec<Option<DisplayState>>,
+    unplug_witness: UnplugWitness,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ReplugId(u64);
-
-#[derive(Debug, Clone, Copy)]
-struct Replug {
-    id: ReplugId,
-    state: DisplayState,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum PlugBack {
-    GuestTurnedItOff,
-    TimedOut(ReplugId),
+pub enum UnplugWitness {
+    /// The guest turning the scanout off, which its compositor does when it
+    /// sees the display go, if it was showing anything there.
+    ScanoutTurnedOff,
+    Agent,
 }
 
 impl Displays {
@@ -70,23 +61,25 @@ impl Displays {
             states: Mutex::new(States {
                 replugs: vec![None; states.len()],
                 current: states,
-                replugs_started: 0,
+                unplug_witness: UnplugWitness::ScanoutTurnedOff,
             }),
             wake_rx,
             wake_tx,
         })
     }
 
-    /// Applies the app's changes and wakes libkrun to pass them on.
+    /// Applies the app's changes, wakes libkrun to pass them on, and returns
+    /// the scanouts it unplugged.
     ///
     /// A connected display whose size or monitor changes is a different
     /// monitor on the same port, or a new mode chosen on the Mac. The guest
     /// sees that as an unplug and a replug: compositors pick a mode when a display connects,
     /// and keep the old one, which may no longer exist, when only the mode
-    /// list changes. The display stays unplugged until the guest turns its
-    /// scanout off, so a guest slow to look cannot miss the unplug.
-    pub fn update(&'static self, changes: &[DisplayState]) {
-        let mut started = Vec::new();
+    /// list changes. The display stays unplugged until the guest has let it
+    /// go, as the [`UnplugWitness`] says, so a guest slow to look cannot
+    /// miss the unplug.
+    pub fn update(&self, changes: &[DisplayState]) -> Vec<u32> {
+        let mut unplugged = Vec::new();
         {
             let mut states = self.states.lock().unwrap();
             for change in changes {
@@ -109,16 +102,14 @@ impl Displays {
                     }
                 );
                 if let Some(replug) = states.replugs[scanout].as_mut().filter(|_| change.enabled) {
-                    replug.state = *change;
+                    *replug = *change;
                 } else if current.enabled
                     && change.enabled
                     && (current.width, current.height, current.edid) != (change.width, change.height, change.edid)
                 {
-                    states.replugs_started += 1;
-                    let id = ReplugId(states.replugs_started);
-                    states.replugs[scanout] = Some(Replug { id, state: *change });
+                    states.replugs[scanout] = Some(*change);
                     states.current[scanout].enabled = false;
-                    started.push(Replug { id, state: *change });
+                    unplugged.push(change.scanout);
                 } else {
                     states.replugs[scanout] = None;
                     states.current[scanout] = *change;
@@ -126,34 +117,41 @@ impl Displays {
             }
         }
         self.wake();
-        for replug in started {
-            std::thread::spawn(move || {
-                std::thread::sleep(REPLUG_TIMEOUT);
-                if self.plug_back(replug.state.scanout, PlugBack::TimedOut(replug.id)) {
-                    log::warn!(
-                        "display {}: the guest kept its scanout; plugged back after {REPLUG_TIMEOUT:?}",
-                        replug.state.scanout
-                    );
-                }
-            });
-        }
+        unplugged
     }
 
-    fn plug_back(&self, scanout: u32, why: PlugBack) -> bool {
+    pub fn unplugging(&self) -> Vec<u32> {
+        let states = self.states.lock().unwrap();
+        (states.replugs.iter().enumerate())
+            .filter(|(_, replug)| replug.is_some())
+            .map(|(scanout, _)| scanout as u32)
+            .collect()
+    }
+
+    pub fn set_unplug_witness(&self, witness: UnplugWitness) {
+        self.states.lock().unwrap().unplug_witness = witness;
+    }
+
+    pub fn agent_unplugged(&self, scanout: u32) {
+        self.plug_back(scanout, UnplugWitness::Agent);
+    }
+
+    fn scanout_turned_off(&self, scanout: u32) {
+        self.plug_back(scanout, UnplugWitness::ScanoutTurnedOff);
+    }
+
+    fn plug_back(&self, scanout: u32, witness: UnplugWitness) {
         let mut states = self.states.lock().unwrap();
-        let Some(replug) = states.replugs.get(scanout as usize).copied().flatten() else {
-            return false;
-        };
-        if let PlugBack::TimedOut(id) = why
-            && id != replug.id
-        {
-            return false;
+        if witness != states.unplug_witness {
+            return;
         }
-        states.replugs[scanout as usize] = None;
-        states.current[scanout as usize] = replug.state;
+        let Some(replug) = states.replugs.get_mut(scanout as usize).and_then(Option::take) else {
+            return;
+        };
+        states.current[scanout as usize] = replug;
         drop(states);
+        log::info!("display {scanout}: the guest let it go; plugged back");
         self.wake();
-        true
     }
 
     fn wake(&self) {
@@ -483,7 +481,7 @@ impl Display {
                 p.release_now(id);
             }
         }
-        self.displays.plug_back(id, PlugBack::GuestTurnedItOff);
+        self.displays.scanout_turned_off(id);
         Ok(())
     }
 

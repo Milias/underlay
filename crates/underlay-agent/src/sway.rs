@@ -13,8 +13,10 @@ mod follow;
 use crate::layout::{self, Output};
 use crate::pointers::{self, Input};
 use crate::scanouts::Scanouts;
+use crate::unplugs::Unplugs;
 use serde::Deserialize;
-use std::io::{Read, Write};
+use std::collections::BTreeSet;
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
@@ -114,6 +116,34 @@ fn outputs(sock: &Path) -> Option<Vec<Output>> {
 }
 
 #[derive(Deserialize)]
+struct OutputName {
+    name: String,
+}
+
+/// The outputs of every running sway, enabled or not; None if a sway could
+/// not be asked.
+pub fn held_outputs() -> Option<BTreeSet<String>> {
+    let mut held = BTreeSet::new();
+    for sock in sockets() {
+        match request(&sock, Message::GetOutputs, "") {
+            Ok(reply) => match serde_json::from_slice::<Vec<OutputName>>(&reply) {
+                Ok(outputs) => held.extend(outputs.into_iter().map(|o| o.name)),
+                Err(e) => {
+                    eprintln!("sway at {}: its outputs: {e}", sock.display());
+                    return None;
+                }
+            },
+            Err(e) if matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::NotFound) => {}
+            Err(e) => {
+                eprintln!("sway at {}: {e}", sock.display());
+                return None;
+            }
+        }
+    }
+    Some(held)
+}
+
+#[derive(Deserialize)]
 struct InputReply {
     identifier: String,
     name: String,
@@ -166,14 +196,16 @@ pub fn natural_scroll_matches(sock: &Path, natural: bool) -> Option<bool> {
 pub struct Arrangement {
     placements: Arc<Mutex<Vec<Placement>>>,
     reapply: Sender<()>,
+    unplugs: Unplugs,
 }
 
 impl Arrangement {
-    pub fn start() -> Self {
+    pub fn start(unplugs: Unplugs) -> Self {
         let (reapply, requests) = channel();
         let me = Self {
             placements: Arc::default(),
             reapply,
+            unplugs,
         };
         let applier = me.clone();
         let follower = me.reapply.clone();
@@ -220,5 +252,6 @@ impl Arrangement {
                 command(&sock, &mappings.join("; "));
             }
         }
+        self.unplugs.answer();
     }
 }
