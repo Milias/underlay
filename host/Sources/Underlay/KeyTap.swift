@@ -17,6 +17,8 @@ final class KeyTap {
     private let target: () -> ScreenView?
     /// Ctrl-Opt-Cmd chords the app keeps for itself; true when handled.
     private let chord: (NSEvent) -> Bool
+    private var typingInGuest: NSObjectProtocol?
+    private var typingInGuestEnd: DispatchWorkItem?
 
     init(target: @escaping () -> ScreenView?, chord: @escaping (NSEvent) -> Bool) {
         self.target = target
@@ -97,6 +99,7 @@ final class KeyTap {
         }
         switch type {
         case .keyDown:
+            holdScreenSaverOff()
             if chord(e) { return nil }
             view.input.key(e, down: true)
         case .keyUp:
@@ -135,6 +138,28 @@ final class KeyTap {
             return Unmanaged.passUnretained(event)
         }
         if e.data1 & 1 == 0 { view.input.key(code, down: state == 0xA) }
+        if state == 0xA { holdScreenSaverOff() }
         return nil
+    }
+
+    private func holdScreenSaverOff() {
+        typingInGuestEnd?.cancel()
+        let activity = typingInGuest
+            ?? ProcessInfo.processInfo.beginActivity(options: .idleDisplaySleepDisabled, reason: "Typing in the guest")
+        typingInGuest = activity
+        let end = DispatchWorkItem { [weak self] in
+            ProcessInfo.processInfo.endActivity(activity)
+            self?.typingInGuest = nil
+        }
+        typingInGuestEnd = end
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.screenSaverIdleTime(), execute: end)
+    }
+
+    private static let macOSDefaultScreenSaverIdleTime: TimeInterval = 20 * 60
+
+    private static func screenSaverIdleTime() -> TimeInterval {
+        CFPreferencesCopyValue("idleTime" as CFString, "com.apple.screensaver" as CFString,
+                               kCFPreferencesCurrentUser, kCFPreferencesCurrentHost) as? TimeInterval
+            ?? macOSDefaultScreenSaverIdleTime
     }
 }
