@@ -28,29 +28,50 @@ use std::ffi::{c_int, c_void};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::ptr::NonNull;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use underlay_proto::{DisplayState, EDID_BASE_LEN};
 use underlay_proto::display::RING;
 
-const REPLUG_GAP: Duration = Duration::from_millis(300);
+const REPLUG_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Which scanouts have a display, shared between the control socket, which
 /// the app updates it from, and libkrun, which asks when woken.
 pub struct Displays {
-    states: Mutex<Vec<DisplayState>>,
-    /// Counts updates, so a pending replug yields to a newer one.
-    serial: AtomicU64,
+    states: Mutex<States>,
     wake_rx: OwnedFd,
     wake_tx: OwnedFd,
+}
+
+struct States {
+    current: Vec<DisplayState>,
+    replugs: Vec<Option<Replug>>,
+    replugs_started: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReplugId(u64);
+
+#[derive(Debug, Clone, Copy)]
+struct Replug {
+    id: ReplugId,
+    state: DisplayState,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum PlugBack {
+    GuestTurnedItOff,
+    TimedOut(ReplugId),
 }
 
 impl Displays {
     pub fn new(states: Vec<DisplayState>) -> anyhow::Result<Displays> {
         let (wake_rx, wake_tx) = pacing::wake_pipe()?;
         Ok(Displays {
-            states: Mutex::new(states),
-            serial: AtomicU64::new(0),
+            states: Mutex::new(States {
+                replugs: vec![None; states.len()],
+                current: states,
+                replugs_started: 0,
+            }),
             wake_rx,
             wake_tx,
         })
@@ -62,50 +83,77 @@ impl Displays {
     /// monitor on the same port, or a new mode chosen on the Mac. The guest
     /// sees that as an unplug and a replug: compositors pick a mode when a display connects,
     /// and keep the old one, which may no longer exist, when only the mode
-    /// list changes.
+    /// list changes. The display stays unplugged until the guest turns its
+    /// scanout off, so a guest slow to look cannot miss the unplug.
     pub fn update(&'static self, changes: &[DisplayState]) {
-        let serial = self.serial.fetch_add(1, Ordering::AcqRel) + 1;
-        let mut replug = Vec::new();
+        let mut started = Vec::new();
         {
             let mut states = self.states.lock().unwrap();
-            for c in changes {
-                let Some(s) = states.get_mut(c.scanout as usize) else {
-                    log::warn!("display {} does not exist; the guest has {}", c.scanout, states.len());
+            for change in changes {
+                let scanout = change.scanout as usize;
+                let Some(&current) = states.current.get(scanout) else {
+                    log::warn!(
+                        "display {} does not exist; the guest has {}",
+                        change.scanout,
+                        states.current.len()
+                    );
                     continue;
                 };
                 log::info!(
                     "display {}: {}",
-                    c.scanout,
-                    if c.enabled {
-                        format!("{}x{}@{}", c.width, c.height, c.refresh_hz)
+                    change.scanout,
+                    if change.enabled {
+                        format!("{}x{}@{}", change.width, change.height, change.refresh_hz)
                     } else {
                         "off".into()
                     }
                 );
-                if s.enabled && c.enabled && (s.width, s.height, s.edid) != (c.width, c.height, c.edid) {
-                    s.enabled = false;
-                    replug.push(*c);
+                if let Some(replug) = states.replugs[scanout].as_mut().filter(|_| change.enabled) {
+                    replug.state = *change;
+                } else if current.enabled
+                    && change.enabled
+                    && (current.width, current.height, current.edid) != (change.width, change.height, change.edid)
+                {
+                    states.replugs_started += 1;
+                    let id = ReplugId(states.replugs_started);
+                    states.replugs[scanout] = Some(Replug { id, state: *change });
+                    states.current[scanout].enabled = false;
+                    started.push(Replug { id, state: *change });
                 } else {
-                    *s = *c;
+                    states.replugs[scanout] = None;
+                    states.current[scanout] = *change;
                 }
             }
         }
         self.wake();
-        if !replug.is_empty() {
+        for replug in started {
             std::thread::spawn(move || {
-                // Long enough for the guest to see the display go.
-                std::thread::sleep(REPLUG_GAP);
-                if self.serial.load(Ordering::Acquire) != serial {
-                    return;
+                std::thread::sleep(REPLUG_TIMEOUT);
+                if self.plug_back(replug.state.scanout, PlugBack::TimedOut(replug.id)) {
+                    log::warn!(
+                        "display {}: the guest kept its scanout; plugged back after {REPLUG_TIMEOUT:?}",
+                        replug.state.scanout
+                    );
                 }
-                let mut states = self.states.lock().unwrap();
-                for c in replug {
-                    states[c.scanout as usize] = c;
-                }
-                drop(states);
-                self.wake();
             });
         }
+    }
+
+    fn plug_back(&self, scanout: u32, why: PlugBack) -> bool {
+        let mut states = self.states.lock().unwrap();
+        let Some(replug) = states.replugs.get(scanout as usize).copied().flatten() else {
+            return false;
+        };
+        if let PlugBack::TimedOut(id) = why
+            && id != replug.id
+        {
+            return false;
+        }
+        states.replugs[scanout as usize] = None;
+        states.current[scanout as usize] = replug.state;
+        drop(states);
+        self.wake();
+        true
     }
 
     fn wake(&self) {
@@ -114,7 +162,7 @@ impl Displays {
 
     fn mode(&self, id: u32) -> Option<krun_display_mode> {
         let states = self.states.lock().unwrap();
-        let s = states.get(id as usize)?;
+        let s = states.current.get(id as usize)?;
         Some(krun_display_mode {
             enabled: s.enabled as u32,
             width: s.width,
@@ -435,6 +483,7 @@ impl Display {
                 p.release_now(id);
             }
         }
+        self.displays.plug_back(id, PlugBack::GuestTurnedItOff);
         Ok(())
     }
 
@@ -847,6 +896,9 @@ unsafe extern "C" fn move_cursor(instance: *mut c_void, id: u32, x: u32, y: u32)
     unsafe { display(instance) }.move_cursor(id, x, y);
     0
 }
+
+#[cfg(test)]
+mod replug_tests;
 
 #[cfg(test)]
 mod damage_tests {
