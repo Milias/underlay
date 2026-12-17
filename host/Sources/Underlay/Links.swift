@@ -1,36 +1,16 @@
 // The Mac's links, opened in Linux: Underlay is the Mac's default browser
 // and hands each web address to the guest's agent (`open-url`, a bridge
 // topic), whose helper in the desktop session opens it there. An address
-// on a domain kept on the Mac opens in the application named for it, or
-// in the browser that was the default before Underlay; any while Linux
-// cannot take it, or one Linux sends back (`open-url-unopened`), opens in
-// that browser.
+// on a domain kept on the Mac, or any while Linux cannot take it, opens in
+// the browser that was the default before Underlay, and so does one Linux
+// sends back (`open-url-unopened`).
 import AppKit
-
-/// A domain, and its subdomains, whose links open on the Mac: in `app`, a
-/// bundle identifier, or with none in the Mac's browser.
-struct KeptLink: Codable, Equatable, Identifiable {
-    var id = UUID()
-    var domain: String
-    var app: String?
-
-    var appName: String? {
-        app.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
-            .map { FileManager.default.displayName(atPath: $0.path) }
-    }
-
-    func covers(host: String) -> Bool {
-        let domain = domain.trimmingCharacters(in: .whitespaces).lowercased()
-        return !domain.isEmpty && (host == domain || host.hasSuffix("." + domain))
-    }
-}
 
 enum Links {
     private static let enabledKey = "linksInLinux"
     private static let browserKey = "macBrowser"
-    private static let keptKey = "linksKeptOnMac"
+    private static let stayingKey = "linksStayingOnMac"
     private static let webSchemes = ["http", "https"]
-    private static let zoom = KeptLink(domain: "zoom.us", app: "us.zoom.xos")
 
     /// Whether the guest's agent is there to take a link, on the main queue.
     static var guestReady = false
@@ -47,23 +27,14 @@ enum Links {
     /// The bundle identifier of the browser that was the default before.
     static var macBrowser: String? { UserDefaults.standard.string(forKey: browserKey) }
 
-    static var kept: [KeptLink] {
-        get {
-            UserDefaults.standard.data(forKey: keptKey).flatMap { try? JSONDecoder().decode([KeptLink].self, from: $0) } ?? [zoom]
-        }
-        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: keptKey) }
+    /// Domains whose addresses, and their subdomains', open on the Mac.
+    static var stayingOnMac: [String] {
+        get { UserDefaults.standard.stringArray(forKey: stayingKey) ?? ["zoom.us"] }
+        set { UserDefaults.standard.set(newValue, forKey: stayingKey) }
     }
 
     static func open(_ url: URL) {
-        guard let host = url.host?.lowercased() else {
-            openOnMac(url)
-            return
-        }
-        if let rule = kept.first(where: { $0.covers(host: host) }) {
-            openOnMac(url, in: rule.app)
-            return
-        }
-        guard enabled, guestReady else {
+        guard enabled, guestReady, !staysOnMac(url) else {
             openOnMac(url)
             return
         }
@@ -82,15 +53,17 @@ enum Links {
         sentToGuest.removeAll()
     }
 
-    /// In the application `app` names when it is installed, otherwise in
-    /// the Mac's browser.
-    private static func openOnMac(_ url: URL, in app: String? = nil) {
-        let installed = { (id: String) in NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) }
-        guard let opener = app.flatMap(installed) ?? macBrowser.flatMap(installed) else {
-            NSLog("Underlay: no Mac application to open a link in")
+    private static func staysOnMac(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return true }
+        return stayingOnMac.contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+
+    private static func openOnMac(_ url: URL) {
+        guard let id = macBrowser, let browser = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else {
+            NSLog("Underlay: no Mac browser to open a link in")
             return
         }
-        NSWorkspace.shared.open([url], withApplicationAt: opener, configuration: NSWorkspace.OpenConfiguration())
+        NSWorkspace.shared.open([url], withApplicationAt: browser, configuration: NSWorkspace.OpenConfiguration())
     }
 
     private static func becomeDefaultBrowser() {
