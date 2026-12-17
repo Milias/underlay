@@ -26,6 +26,10 @@ final class SettingsModel: ObservableObject {
     @Published var forwardPorts: Bool { didSet { Config.forwardPorts = forwardPorts } }
     @Published var openOnMac: Bool { didSet { Config.openOnMac = openOnMac } }
     @Published var macApps = MacApps.all
+    @Published var linksInLinux = Links.enabled { didSet { if linksInLinux != Links.enabled { Links.enabled = linksInLinux } } }
+    @Published var stayingOnMac = Links.stayingOnMac.joined(separator: " ") {
+        didSet { Links.stayingOnMac = stayingOnMac.lowercased().split(separator: " ").map(String.init) }
+    }
     @Published var touchID = Touch.enabled { didSet { if touchID != Touch.enabled { Touch.enabled = touchID } } }
     @Published var noticesOnMac = Notices.enabled { didSet { Notices.enabled = noticesOnMac } }
     @Published var mediaInLinux = Media.enabled { didSet { if mediaInLinux != Media.enabled { Media.enabled = mediaInLinux } } }
@@ -407,10 +411,14 @@ private struct SharingTab: View {
             Section {
                 Toggle("Servers in Linux answer at localhost on the Mac", isOn: $model.forwardPorts)
                 Toggle("Linux can open web addresses and show shared files on the Mac", isOn: $model.openOnMac)
+                Toggle("Links I open on the Mac open in Linux", isOn: $model.linksInLinux)
+                if model.linksInLinux {
+                    TextField("Domains that stay on the Mac", text: $model.stayingOnMac)
+                }
             } header: {
                 Text("Network and Finder")
             } footer: {
-                Text("A program listening on a port in Linux (1024 and up) is reached at localhost and the same port on this Mac, and from nowhere else. In Linux, mac-open opens a web address in the Mac's browser or shows a file from a shared folder in the Finder. Both apply at the next start of Linux.")
+                Text("A program listening on a port in Linux (1024 and up) is reached at localhost and the same port on this Mac, and from nowhere else. In Linux, mac-open opens a web address in the Mac's browser or shows a file from a shared folder in the Finder. Both apply at the next start of Linux. Links opening in Linux makes Underlay the Mac's default browser; a link on a domain that stays on the Mac, separated by spaces, and any link while Linux is not running, opens in the browser that was the default before.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             if model.openOnMac {

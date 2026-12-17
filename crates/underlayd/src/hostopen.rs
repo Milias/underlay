@@ -26,7 +26,11 @@ const APART: Duration = Duration::from_millis(300);
 /// `apps` is a folder the app wrote: `apps.tsv`, a line for each
 /// application the guest may open (identifier, name, its address schemes
 /// with commas between, tabs between those), and its icon as `ID.png`.
-pub fn listen(shares: Vec<(String, PathBuf)>, apps: Option<PathBuf>) -> Result<PathBuf> {
+///
+/// `browser`, a bundle identifier, opens web addresses in place of the
+/// Mac's default, which is Underlay itself while it hands the Mac's links
+/// to Linux.
+pub fn listen(shares: Vec<(String, PathBuf)>, apps: Option<PathBuf>, browser: Option<String>) -> Result<PathBuf> {
     let apps = apps.map(|dir| read_apps(&dir)).unwrap_or_default();
     log::info!("host-open: {} of the Mac's applications", apps.len());
     let path = std::env::temp_dir().join(format!("underlay-{}-open.sock", std::process::id()));
@@ -50,7 +54,7 @@ pub fn listen(shares: Vec<(String, PathBuf)>, apps: Option<PathBuf>) -> Result<P
                 let answer = if last.is_some_and(|t| t.elapsed() < APART) {
                     "the Mac is still opening the last thing".to_string()
                 } else {
-                    match request.and_then(|r| serve(&r, &shares, &apps)) {
+                    match request.and_then(|r| serve(&r, &shares, &apps, browser.as_deref())) {
                         Ok(()) => {
                             last = Some(Instant::now());
                             "ok".to_string()
@@ -107,13 +111,15 @@ fn app_url_ok(app: &MacApp, url: &str) -> bool {
             .is_some_and(|(scheme, _)| app.schemes.iter().any(|s| s.eq_ignore_ascii_case(scheme)))
 }
 
-fn serve(request: &Open, shares: &[(String, PathBuf)], apps: &[MacApp]) -> Result<()> {
+fn serve(request: &Open, shares: &[(String, PathBuf)], apps: &[MacApp], browser: Option<&str>) -> Result<()> {
     let mut open = Command::new("/usr/bin/open");
     match request {
         Open::Url(u) => {
-            let plain = u.len() <= 2048 && u.bytes().all(|b| (0x21..0x7f).contains(&b));
-            anyhow::ensure!(plain && (u.starts_with("http://") || u.starts_with("https://")), "not a web address");
+            anyhow::ensure!(exec::is_web_address(u), "not a web address");
             log::info!("host-open: a web address");
+            if let Some(browser) = browser {
+                open.arg("-b").arg(browser);
+            }
             open.arg(u);
         }
         Open::Shared { share, path } => {

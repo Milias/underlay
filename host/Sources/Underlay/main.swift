@@ -316,7 +316,7 @@ final class App: NSObject, NSApplicationDelegate {
             if kind == Proto.Kind.suspended.rawValue { DispatchQueue.main.async { sleep.guestSuspended() } }
             if kind == Proto.Kind.stats.rawValue { Stutter.stats(payload) }
             if kind == Proto.Kind.bridge.rawValue { Bridge.receive(payload) }
-        }) {}
+        }) { DispatchQueue.main.async(execute: Links.guestGone) }
         Bridge.send = { [weak self] data in self?.control.send(data) }
         DiskLock.shared.show = { [weak self] in self?.showSettings(tab: 0) }
         _ = Media.shared
@@ -809,6 +809,10 @@ final class App: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if away { goToLinux() }
         return true
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        urls.forEach(Links.open)
     }
 
     func applicationWillTerminate(_ note: Notification) {

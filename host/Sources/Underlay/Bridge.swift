@@ -36,6 +36,8 @@ enum Bridge {
             case "ready":
                 Media.shared.resend()
                 Touch.shared.resend()
+                Links.guestReady = true
+            case "open-url-unopened": Links.unopened(fields.first ?? "")
             case "disk": DiskLock.shared.asked(fields)
             case "disk-state": DiskLock.shared.said(fields)
             case "disk-prepared": DiskLock.shared.prepared(fields)

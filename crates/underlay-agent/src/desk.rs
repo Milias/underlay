@@ -28,7 +28,11 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use underlay_proto::agent::Msg;
+use underlay_proto::exec::is_web_address;
 use underlay_proto::{Bridge, Error};
+
+const OPEN_URL: &str = "open-url";
+const OPEN_URL_UNOPENED: &str = "open-url-unopened";
 
 const SCAN: Duration = Duration::from_secs(2);
 const RESTART: Duration = Duration::from_secs(10);
@@ -75,13 +79,19 @@ impl Desks {
         }
     }
 
-    /// From the Mac: to every session, and kept for the next.
+    /// From the Mac: to every session, and kept for the next. A link is
+    /// opened once, never kept: with no session to open it, it goes back.
     pub fn mac_said(&self, b: Bridge) {
         let mut out = Vec::new();
         Msg::Bridge(b.clone()).encode(&mut out);
         let mut inner = self.0.lock().unwrap();
-        inner.latest.insert(b.topic.clone(), b);
         inner.helpers.retain(|_, h| h.stdin.write_all(&out).is_ok());
+        if b.topic != OPEN_URL {
+            inner.latest.insert(b.topic.clone(), b);
+        } else if inner.helpers.is_empty() {
+            drop(inner);
+            self.to_host(Bridge::new(OPEN_URL_UNOPENED, b.data));
+        }
     }
 
     /// To the app, from the agent itself. False with no host to carry it.
@@ -176,7 +186,7 @@ impl Desks {
                             buf.drain(..len);
                             // Only what a session may say to the Mac.
                             if let Msg::Bridge(b) = m
-                                && matches!(b.topic.as_str(), "notice" | "media-cmd")
+                                && matches!(b.topic.as_str(), "notice" | "media-cmd" | OPEN_URL_UNOPENED)
                             {
                                 me.to_host(b);
                             }
@@ -426,6 +436,23 @@ fn say(b: Bridge) {
     }
 }
 
+/// Opens a link from the Mac with the session's default browser, as a unit
+/// of the user's systemd, which holds the desktop's environment. A link
+/// that cannot be opened goes back to the Mac.
+fn open_url(url: Vec<u8>) {
+    let started = std::str::from_utf8(&url).is_ok_and(|text| {
+        is_web_address(text)
+            && Command::new("systemd-run")
+                .args(["--user", "--quiet", "--collect", "--", "xdg-open", text])
+                .status()
+                .is_ok_and(|status| status.success())
+    });
+    if !started {
+        eprintln!("desk: a link from the Mac that cannot be opened here");
+        say(Bridge::new(OPEN_URL_UNOPENED, url));
+    }
+}
+
 /// Hears each `Notify` call on the session bus and passes it up.
 fn notices() -> zbus::Result<()> {
     let conn = Connection::session()?;
@@ -502,6 +529,10 @@ fn player() -> zbus::Result<()> {
                 Err(Error::Short) => break,
                 Err(_) => return Ok(()),
             };
+            if b.topic == OPEN_URL {
+                open_url(b.data);
+                continue;
+            }
             if b.topic != "media" {
                 continue;
             }

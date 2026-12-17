@@ -103,6 +103,10 @@ struct Args {
     /// to the front (`mac-open --app`): `apps.tsv` and an icon for each.
     #[arg(long, value_name = "DIR")]
     mac_apps: Option<PathBuf>,
+    /// The bundle identifier of the Mac's browser, for the web addresses
+    /// the guest opens there.
+    #[arg(long, value_name = "ID")]
+    mac_browser: Option<String>,
     /// A file holding the key of the guest's encrypted disk, for its
     /// initramfs, in place of asking the app (and so the keychain).
     #[arg(long, value_name = "FILE")]
@@ -412,7 +416,7 @@ fn main() -> Result<()> {
         };
     }
     if args.host_open {
-        let path = cstr(&hostopen::listen(mac_shares, args.mac_apps.clone())?)?;
+        let path = cstr(&hostopen::listen(mac_shares, args.mac_apps.clone(), args.mac_browser.clone())?)?;
         unsafe {
             k(
                 "krun_add_vsock_port",
