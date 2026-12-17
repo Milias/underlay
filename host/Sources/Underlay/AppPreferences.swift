@@ -15,6 +15,10 @@ final class AppPreferences: ObservableObject {
     @Published var forwardPorts: Bool { didSet { Config.forwardPorts = forwardPorts } }
     @Published var openOnMac: Bool { didSet { Config.openOnMac = openOnMac } }
     @Published var macApps = MacApps.all
+    @Published var linksInLinux = Links.enabled { didSet { if linksInLinux != Links.enabled { Links.enabled = linksInLinux } } }
+    @Published var stayingOnMac = Links.stayingOnMac.joined(separator: " ") {
+        didSet { Links.stayingOnMac = stayingOnMac.lowercased().split(separator: " ").map(String.init) }
+    }
     @Published var noticesOnMac = Notices.enabled { didSet { Notices.enabled = noticesOnMac } }
     @Published var mediaInLinux = Media.enabled { didSet { if mediaInLinux != Media.enabled { Media.enabled = mediaInLinux } } }
     @Published var commandStatus = Bundled.terminal.status
@@ -134,6 +138,13 @@ struct IntegrationsTab: View {
                     LabeledContent("Show Mac apps in the Linux launcher") {
                         Button("Add App…") { model.addApp(in: NSApp.keyWindow) }
                     }
+                }
+                Toggle(isOn: $model.linksInLinux) {
+                    Text("Links I open on the Mac open in Linux")
+                    Text("Makes Underlay the Mac's default browser. A link on a domain that stays on the Mac, separated by spaces, and any link while Linux is not running, opens in the browser that was the default before.")
+                }
+                if model.linksInLinux {
+                    TextField("Domains that stay on the Mac", text: $model.stayingOnMac)
                 }
             }
             SettingsGroup("Notifications and media") {

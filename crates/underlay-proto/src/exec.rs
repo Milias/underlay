@@ -186,6 +186,14 @@ impl MacApp {
     }
 }
 
+/// Whether `url` is an address a browser on either side may be handed:
+/// http or https, printable ASCII, at most 2048 bytes.
+pub fn is_web_address(url: &str) -> bool {
+    url.len() <= 2048
+        && url.bytes().all(|b| (0x21..0x7f).contains(&b))
+        && (url.starts_with("http://") || url.starts_with("https://"))
+}
+
 impl Open {
     pub fn to_bytes(&self) -> Vec<u8> {
         match self {

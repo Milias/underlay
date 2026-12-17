@@ -51,6 +51,8 @@ enum Bridge {
                 Focus.shared.resend()
                 Media.shared.resend()
                 Touch.shared.resend()
+                Links.guestReady = true
+            case "open-url-unopened": Links.unopened(fields.first ?? "")
             case "disk": DiskLock.shared.asked(fields, from: control)
             case "touch": Touch.shared.ask(fields)
             case "touch-cancel": Touch.shared.cancel(fields.first ?? "")

@@ -132,6 +132,10 @@ struct Args {
     /// Let the app answer early boot requests only for this LUKS volume.
     #[arg(long, requires = "initrd", conflicts_with_all = ["disk_key_file", "disk_pass_file"])]
     unlock_volume: Option<String>,
+    /// The bundle identifier of the Mac's browser, for the web addresses
+    /// the guest opens there.
+    #[arg(long, value_name = "ID")]
+    mac_browser: Option<String>,
     /// A file holding the key of the guest's encrypted disk, for its
     /// initramfs, in place of asking the app (and so the keychain).
     #[arg(long, value_name = "FILE")]
@@ -472,7 +476,7 @@ fn main() -> Result<()> {
         };
     }
     if args.host_open {
-        let path = cstr(&hostopen::listen(mac_shares, args.mac_apps.clone())?)?;
+        let path = cstr(&hostopen::listen(mac_shares, args.mac_apps.clone(), args.mac_browser.clone())?)?;
         unsafe {
             k(
                 "krun_add_vsock_port",

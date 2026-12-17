@@ -236,6 +236,7 @@ enum Bundled {
         if Config.openOnMac {
             args += ["--host-open"]
             if let apps = MacApps.write(to: dir.appendingPathComponent("apps")) { args += ["--mac-apps", apps.path] }
+            if Links.enabled, let browser = Links.macBrowser { args += ["--mac-browser", browser] }
         }
         // Every shader the guest has needed, compiled again at each start.
         args += ["--shader-log", support.appendingPathComponent("shaders").path]

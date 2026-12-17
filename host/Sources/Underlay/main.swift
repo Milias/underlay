@@ -560,7 +560,7 @@ final class App: NSObject, NSApplicationDelegate {
             }
             if kind == Proto.Kind.stats.rawValue { Stutter.stats(payload) }
             if kind == Proto.Kind.bridge.rawValue { Bridge.receive(payload, from: bootControl) }
-        }) {}
+        }) { DispatchQueue.main.async(execute: Links.guestGone) }
         Bridge.send = { [weak bootControl] data in bootControl?.send(data) }
         connectShares()
     }
@@ -1300,6 +1300,10 @@ final class App: NSObject, NSApplicationDelegate {
             goToLinux()
         }
         return false
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        urls.forEach(Links.open)
     }
 
     func applicationWillTerminate(_ note: Notification) {
