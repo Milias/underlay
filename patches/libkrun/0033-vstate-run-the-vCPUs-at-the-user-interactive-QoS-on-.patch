@@ -1,0 +1,30 @@
+From 4d797616e0ae5d253fc0474b34b588b9127f1ec1 Mon Sep 17 00:00:00 2001
+From: underlay <underlay@localhost>
+Date: Fri, 18 Dec 2026 10:38:36 +0100
+Subject: [PATCH] vstate: run the vCPUs at the user-interactive QoS on macOS
+
+A vCPU thread ran at the default QoS class, below the work macOS does for
+the app in front, and so could wait for a core or land on an efficiency
+core while the guest was the desktop being used. Each vCPU thread now
+asks for QOS_CLASS_USER_INTERACTIVE before it first enters the guest.
+---
+ src/vmm/src/macos/vstate.rs | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/src/vmm/src/macos/vstate.rs b/src/vmm/src/macos/vstate.rs
+index f32080b..e09c60d 100644
+--- a/src/vmm/src/macos/vstate.rs
++++ b/src/vmm/src/macos/vstate.rs
+@@ -455,6 +455,9 @@ impl Vcpu {
+         let vcpu_thread = thread::Builder::new()
+             .name(format!("fc_vcpu {}", self.cpu_index()))
+             .spawn(move || {
++                unsafe {
++                    libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0)
++                };
+                 self.init_thread_local_data()
+                     .expect("Cannot cleanly initialize vcpu TLS.");
+ 
+-- 
+2.54.0 (Apple Git-157)
+

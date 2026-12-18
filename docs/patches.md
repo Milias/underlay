@@ -6,7 +6,7 @@ applied to the base listed below.
 
 | Project | Base | Patches | Applied by |
 |---|---|---|---|
-| [libkrun](#libkrun) | `stable-1.19.x` at `9624b41` (v1.19.8) | 28 | `vendor/build.sh`, with `git am` |
+| [libkrun](#libkrun) | `stable-1.19.x` at `9624b41` (v1.19.8) | 30 | `vendor/build.sh`, with `git am` |
 | [virglrenderer](#virglrenderer) | `main` at `b3a13ac` | 3 | `vendor/build.sh`, with `git am` |
 | [Mesa](#mesa-kosmickrisp) | `mesa-26.3.1` | 15 | `vendor/build.sh`, with `git apply` |
 | [Linux](#linux-kernel) | Arch Linux ARM's `linux-aarch64` 7.3.8 | 8 | `guest/kernel/PKGBUILD` |
@@ -82,6 +82,7 @@ guest, then repeats after block replacement.
 | `0010` Power button | The shutdown button sends `KEY_POWER` and not `KEY_RESTART`, so a guest that is asked to shut down powers off. |
 | `0017` Cacheable shares | Adds `krun_set_virtiofs_simplified_owner`. A simplified share's files have one fixed owner, which allows the guest to cache attributes for a second and to keep cached pages of unchanged files. |
 | `0029` GPU test build | Removes the obsolete `DisplayBackendConfig` import so the VMM tests compile with the same GPU features as Underlay. Runtime behaviour is unchanged. |
+| `0033` vCPU priority | Each vCPU thread runs at `QOS_CLASS_USER_INTERACTIVE` and not at the default class, so macOS schedules the guest ahead of background work and on performance cores. |
 
 ### Renderer flags
 
