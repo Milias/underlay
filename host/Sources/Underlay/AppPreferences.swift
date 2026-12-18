@@ -16,9 +16,7 @@ final class AppPreferences: ObservableObject {
     @Published var openOnMac: Bool { didSet { Config.openOnMac = openOnMac } }
     @Published var macApps = MacApps.all
     @Published var linksInLinux = Links.enabled { didSet { if linksInLinux != Links.enabled { Links.enabled = linksInLinux } } }
-    @Published var stayingOnMac = Links.stayingOnMac.joined(separator: " ") {
-        didSet { Links.stayingOnMac = stayingOnMac.lowercased().split(separator: " ").map(String.init) }
-    }
+    @Published var keptLinks = Links.kept { didSet { Links.kept = keptLinks } }
     @Published var noticesOnMac = Notices.enabled { didSet { Notices.enabled = noticesOnMac } }
     @Published var mediaInLinux = Media.enabled { didSet { if mediaInLinux != Media.enabled { Media.enabled = mediaInLinux } } }
     @Published var commandStatus = Bundled.terminal.status
@@ -95,6 +93,19 @@ final class AppPreferences: ObservableObject {
         }
         if let window { panel.beginSheetModal(for: window, completionHandler: add) } else { add(panel.runModal()) }
     }
+
+    func chooseApp(for rule: KeptLink.ID, in window: NSWindow?) {
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.allowedContentTypes = [.application]
+        panel.prompt = "Choose"
+        panel.message = "Choose the application that opens these links."
+        let choose = { [weak self] (r: NSApplication.ModalResponse) in
+            guard r == .OK, let self, let index = keptLinks.firstIndex(where: { $0.id == rule }) else { return }
+            keptLinks[index].app = panel.url.flatMap { Bundle(url: $0)?.bundleIdentifier }
+        }
+        if let window { panel.beginSheetModal(for: window, completionHandler: choose) } else { choose(panel.runModal()) }
+    }
 }
 
 extension ConnectedDisplay {
@@ -141,10 +152,27 @@ struct IntegrationsTab: View {
                 }
                 Toggle(isOn: $model.linksInLinux) {
                     Text("Links I open on the Mac open in Linux")
-                    Text("Makes Underlay the Mac's default browser. A link on a domain that stays on the Mac, separated by spaces, and any link while Linux is not running, opens in the browser that was the default before.")
+                    Text("Makes Underlay the Mac's default browser. While Linux is not running, links open in the browser that was the default before.")
                 }
-                if model.linksInLinux {
-                    TextField("Domains that stay on the Mac", text: $model.stayingOnMac)
+            }
+            if model.linksInLinux {
+                SettingsGroup("Links kept on the Mac",
+                              note: "A link on one of these domains, or a subdomain of one, opens on the Mac in the application beside it.") {
+                    ForEach($model.keptLinks) { $rule in
+                        HStack {
+                            TextField("Domain", text: $rule.domain)
+                            Menu(rule.appName ?? "Mac browser") {
+                                Button("Mac browser") { rule.app = nil }
+                                Button("Choose Application…") { model.chooseApp(for: rule.id, in: NSApp.keyWindow) }
+                            }
+                            .fixedSize()
+                            Button {
+                                model.keptLinks.removeAll { $0.id == rule.id }
+                            } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless).help("Open this domain's links in Linux")
+                        }
+                    }
+                    Button("Add Domain") { model.keptLinks.append(KeptLink(domain: "")) }
                 }
             }
             SettingsGroup("Notifications and media") {
