@@ -17,10 +17,14 @@ enum Bridge {
     private(set) static var agentConnection: UInt64 = 0
     static var setupReply: (([String]) -> Void)?
 
-    static func post(_ topic: String, _ fields: [String]) {
+    static func post(_ topic: String, _ fields: [String], then bytes: Data = Data()) {
         var p = Data([UInt8(topic.utf8.count)])
         p.append(contentsOf: topic.utf8)
         p.append(contentsOf: fields.joined(separator: "\0").utf8)
+        if !bytes.isEmpty {
+            p.append(0)
+            p.append(bytes)
+        }
         guard p.count <= Proto.maxPayload else { return }
         if !topic.hasPrefix("disk"), topic != "share-live-v1", topic != Gamepads.topic,
            ProcessInfo.processInfo.environment["UNDERLAY_TRACE_BRIDGE"] != nil {
