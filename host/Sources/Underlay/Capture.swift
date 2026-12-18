@@ -388,6 +388,7 @@ final class PointerCapture {
 
     private var unreportedWarp = CGVector.zero
     private var warpedAt: TimeInterval = 0
+    private var lastMoveAt: TimeInterval = 0
 
     /// Associating again after the warp spares the quarter second macOS
     /// otherwise ignores the mouse for.
@@ -430,7 +431,8 @@ final class PointerCapture {
     }
 
     func moved(_ e: NSEvent, scale: Double) {
-        if fromTrackpad(e) { return }
+        guard !fromTrackpad(e), e.timestamp != lastMoveAt else { return }
+        lastMoveAt = e.timestamp
         let motion = motionWithoutWarp(e)
         mouse.move(dx: motion.dx, dy: motion.dy, scale: scale)
     }
