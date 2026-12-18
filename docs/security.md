@@ -89,6 +89,11 @@ runs as that user. macOS still asks for consent before the first access
 to Desktop, Documents or Downloads. Read-only shares are enforced by
 `underlayd` and not by the guest.
 
+**Mac notifications.** Once the app has Full Disk Access, the title and
+body of every notification another Mac application delivers reach each
+graphical session's notification server, where any process monitoring
+that session's bus can read them.
+
 **The first account.** The password entered in the first-run window
 crosses to the guest once. It is held in memory by the app and by
 `underlayd`, which drops it after sending and never logs it. The agent

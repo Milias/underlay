@@ -12,11 +12,14 @@
 //!   shows it and drives it. It is there only while the Mac has something
 //!   playing or paused.
 //!
-//! Both travel as [`Bridge`] messages, which the host only carries to the
+//! - shows each notification the Mac delivers on the session's own
+//!   notification server.
+//!
+//! These travel as [`Bridge`] messages, which the host only carries to the
 //! app: `notice` (application, summary, body) and `media-cmd` (play, pause,
 //! playpause, next, previous, stop) go up; `media` (state, title, artist,
 //! album, length and position in microseconds, the Mac application's name)
-//! comes down.
+//! and `mac-notice` (application, summary, body) come down.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -33,6 +36,8 @@ use underlay_proto::{Bridge, Error};
 
 const OPEN_URL: &str = "open-url";
 const OPEN_URL_UNOPENED: &str = "open-url-unopened";
+const MAC_NOTICE: &str = "mac-notice";
+const FROM_MAC_HINT: &str = "x-underlay-from-mac";
 
 const SCAN: Duration = Duration::from_secs(2);
 const RESTART: Duration = Duration::from_secs(10);
@@ -79,18 +84,23 @@ impl Desks {
         }
     }
 
-    /// From the Mac: to every session, and kept for the next. A link is
-    /// opened once, never kept: with no session to open it, it goes back.
+    /// From the Mac: to every session, and kept for the next. A link and a
+    /// notice happen once, never kept: a link with no session to open it
+    /// goes back.
     pub fn mac_said(&self, b: Bridge) {
         let mut out = Vec::new();
         Msg::Bridge(b.clone()).encode(&mut out);
         let mut inner = self.0.lock().unwrap();
         inner.helpers.retain(|_, h| h.stdin.write_all(&out).is_ok());
-        if b.topic != OPEN_URL {
-            inner.latest.insert(b.topic.clone(), b);
-        } else if inner.helpers.is_empty() {
-            drop(inner);
-            self.to_host(Bridge::new(OPEN_URL_UNOPENED, b.data));
+        match b.topic.as_str() {
+            OPEN_URL if inner.helpers.is_empty() => {
+                drop(inner);
+                self.to_host(Bridge::new(OPEN_URL_UNOPENED, b.data));
+            }
+            OPEN_URL | MAC_NOTICE => {}
+            _ => {
+                inner.latest.insert(b.topic.clone(), b);
+            }
         }
     }
 
@@ -474,12 +484,27 @@ fn notices() -> zbus::Result<()> {
         // What says of itself that it is not worth keeping is not worth
         // carrying to another screen either (a volume bar, say).
         let transient = hints.get("transient").is_some_and(|v| bool::try_from(v).unwrap_or(false));
-        if transient || (summary.is_empty() && body.is_empty()) {
+        if transient || hints.contains_key(FROM_MAC_HINT) || (summary.is_empty() && body.is_empty()) {
             continue;
         }
         let clip = |s: &str, n: usize| s.chars().filter(|c| *c != '\0').take(n).collect::<String>();
         say(Bridge::new("notice", format!("{}\0{}\0{}", clip(&app, 64), clip(&summary, 200), clip(&body, 600))));
     }
+    Ok(())
+}
+
+fn show_mac_notice(conn: &Connection, b: &Bridge) -> zbus::Result<()> {
+    let [app, summary, body] = b.fields()[..] else {
+        return Err(zbus::Error::Failure(format!("a Mac notice of {} fields", b.fields().len())));
+    };
+    let hints = HashMap::from([(FROM_MAC_HINT, Value::from(true))]);
+    conn.call_method(
+        Some("org.freedesktop.Notifications"),
+        "/org/freedesktop/Notifications",
+        Some("org.freedesktop.Notifications"),
+        "Notify",
+        &(app, 0u32, "", summary, body, Vec::<&str>::new(), hints, -1i32),
+    )?;
     Ok(())
 }
 
@@ -531,6 +556,12 @@ fn player() -> zbus::Result<()> {
             };
             if b.topic == OPEN_URL {
                 open_url(b.data);
+                continue;
+            }
+            if b.topic == MAC_NOTICE {
+                if let Err(e) = show_mac_notice(&conn, &b) {
+                    eprintln!("desk: a Mac notice: {e}");
+                }
                 continue;
             }
             if b.topic != "media" {

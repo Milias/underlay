@@ -99,6 +99,7 @@ final class App: NSObject, NSApplicationDelegate {
     lazy var power = PowerSource { [weak self] s in self?.control?.send(Proto.power(s)) }
     lazy var prefs = MacPrefs { [weak self] p in self?.control?.send(p) }
     let sleep = SleepWatch()
+    let macNotices = MacNotices()
     var synthetic: SyntheticTouch?
     var control: Control!
     let clipboard = Clipboard()
@@ -242,6 +243,7 @@ final class App: NSObject, NSApplicationDelegate {
         sleep.start()
         power.start()
         prefs.start()
+        macNotices.start()
         awake.start()
         if KeyTap.allowed() {
             startKeyTap()
