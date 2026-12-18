@@ -430,6 +430,10 @@ agent runs a helper as the user of each graphical session.
   `org.freedesktop.Notifications.Notify` calls. The app shows each as a
   Mac notification while Linux is not in front. A random identifier per
   VM boot prevents an old banner from opening an unrelated session.
+- **Mac notifications.** With Full Disk Access, the app follows
+  Notification Center's database and sends the application, title and
+  body of each notification another Mac application delivers. The helper
+  posts it to the session's notification server.
 - **Media.** While Spotify or Music is playing on the Mac, the helper
   registers `org.mpris.MediaPlayer2.underlay` with the current track.
   Playback commands from media keys, panels or `playerctl` are passed

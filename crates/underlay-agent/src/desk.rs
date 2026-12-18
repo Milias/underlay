@@ -19,11 +19,15 @@
 //!   others) or GNOME's session manager, the interfaces a video player
 //!   uses, so it holds for any desktop, a disk brought from elsewhere too.
 //!
+//! - shows each notification the Mac delivers on the session's own
+//!   notification server.
+//!
 //! All travel as [`Bridge`] messages, which the host only carries to the
 //! app: `notice` (application, summary, body) and `media-cmd` (play, pause,
 //! playpause, next, previous, stop) go up; `media` (state, title, artist,
-//! album, length and position in microseconds, the Mac application's name)
-//! and `focus` (yes, no) come down.
+//! album, length and position in microseconds, the Mac application's name),
+//! `focus` (yes, no) and `mac-notice` (application, summary, body) come
+//! down.
 
 use crate::sessions::Login;
 use std::collections::HashMap;
@@ -39,6 +43,8 @@ use underlay_proto::{Bridge, Error};
 
 const OPEN_URL: &str = "open-url";
 const OPEN_URL_UNOPENED: &str = "open-url-unopened";
+const MAC_NOTICE: &str = "mac-notice";
+const FROM_MAC_HINT: &str = "x-underlay-from-mac";
 
 const SCAN: Duration = Duration::from_secs(2);
 const RESTART: Duration = Duration::from_secs(10);
@@ -106,7 +112,8 @@ impl Desks {
     }
 
     /// From the Mac: current focus and media for the active desktop. A link
-    /// is opened once, never kept: with no desktop to open it, it goes back.
+    /// and a notice happen once, never kept: a link with no desktop to open
+    /// it goes back.
     pub fn mac_said(&self, b: Bridge) {
         if matches!(b.topic.as_str(), "shares-v1" | "share-agent-v1") {
             crate::shares::request(b, self.clone());
@@ -134,11 +141,15 @@ impl Desks {
         {
             inner.helper = None;
         }
-        if b.topic != OPEN_URL {
-            inner.latest.insert(b.topic.clone(), b);
-        } else if inner.helper.is_none() {
-            drop(inner);
-            self.to_host(Bridge::new(OPEN_URL_UNOPENED, b.data));
+        match b.topic.as_str() {
+            OPEN_URL if inner.helper.is_none() => {
+                drop(inner);
+                self.to_host(Bridge::new(OPEN_URL_UNOPENED, b.data));
+            }
+            OPEN_URL | MAC_NOTICE => {}
+            _ => {
+                inner.latest.insert(b.topic.clone(), b);
+            }
         }
     }
 
@@ -507,12 +518,27 @@ fn notices() -> zbus::Result<()> {
         // What says of itself that it is not worth keeping is not worth
         // carrying to another screen either (a volume bar, say).
         let transient = hints.get("transient").is_some_and(|v| bool::try_from(v).unwrap_or(false));
-        if transient || (summary.is_empty() && body.is_empty()) {
+        if transient || hints.contains_key(FROM_MAC_HINT) || (summary.is_empty() && body.is_empty()) {
             continue;
         }
         let clip = |s: &str, n: usize| s.chars().filter(|c| *c != '\0').take(n).collect::<String>();
         say(Bridge::new("notice", format!("{}\0{}\0{}", clip(&app, 64), clip(&summary, 200), clip(&body, 600))));
     }
+    Ok(())
+}
+
+fn show_mac_notice(conn: &Connection, b: &Bridge) -> zbus::Result<()> {
+    let [app, summary, body] = b.fields()[..] else {
+        return Err(zbus::Error::Failure(format!("a Mac notice of {} fields", b.fields().len())));
+    };
+    let hints = HashMap::from([(FROM_MAC_HINT, Value::from(true))]);
+    conn.call_method(
+        Some("org.freedesktop.Notifications"),
+        "/org/freedesktop/Notifications",
+        Some("org.freedesktop.Notifications"),
+        "Notify",
+        &(app, 0u32, "", summary, body, Vec::<&str>::new(), hints, -1i32),
+    )?;
     Ok(())
 }
 
@@ -641,6 +667,12 @@ fn player() -> zbus::Result<()> {
             }
             if b.topic == OPEN_URL {
                 open_url(b.data);
+                continue;
+            }
+            if b.topic == MAC_NOTICE {
+                if let Err(e) = show_mac_notice(&conn, &b) {
+                    eprintln!("desk: a Mac notice: {e}");
+                }
                 continue;
             }
             if b.topic != "media" {

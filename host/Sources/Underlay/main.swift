@@ -122,6 +122,7 @@ final class App: NSObject, NSApplicationDelegate {
     lazy var power = PowerSource { [weak self] s in self?.control?.send(Proto.power(s)) }
     lazy var prefs = MacPrefs { [weak self] p in self?.control?.send(p) }
     let sleep = SleepWatch()
+    let macNotices = MacNotices()
     var synthetic: SyntheticTouch?
     var control: Control!
     lazy var clipboard = Clipboard(isolated: options.background && remote != nil)
@@ -397,6 +398,7 @@ final class App: NSObject, NSApplicationDelegate {
         sleep.start()
         power.start()
         prefs.start()
+        macNotices.start()
         Focus.shared.has = { [weak self] in NSApp.isActive && self?.guestVisible == true }
         Gamepads.shared.hasFocus = { [weak self] in
             guard let self, !self.options.background, !self.stopping, !self.restarting else { return false }
