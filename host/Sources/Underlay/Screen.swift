@@ -287,13 +287,18 @@ final class ScreenWindow: NSWindow, NSWindowDelegate {
     /// The settings and the alerts are windows of the app: while one is key
     /// the covering window leaves them its place.
     func yield(to key: NSWindow?) {
-        if coversNotch { level = key is ScreenWindow ? Self.coveringLevel : .normal }
+        if coversNotch || styleMask.contains(.fullScreen) {
+            level = key is ScreenWindow ? Self.coveringLevel : .normal
+        }
     }
 
     /// Told when a transition into full screen has ended, or failed.
     var fullScreenSettled: (ScreenWindow) -> Void = { _ in }
 
-    func windowDidEnterFullScreen(_ notification: Notification) { fullScreenSettled(self) }
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        yield(to: NSApp.keyWindow)
+        fullScreenSettled(self)
+    }
     func windowDidFailToEnterFullScreen(_ window: NSWindow) { fullScreenSettled(self) }
 
     /// While the guest is in front nothing of macOS shows: no Dock and no
