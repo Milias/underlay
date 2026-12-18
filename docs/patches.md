@@ -58,6 +58,7 @@ described below.
 |---|---|
 | `0010` Power button | The shutdown button sends `KEY_POWER` and not `KEY_RESTART`, so a guest that is asked to shut down powers off. |
 | `0017` Cacheable shares | Adds `krun_set_virtiofs_simplified_owner`. A simplified share's files have one fixed owner, which allows the guest to cache attributes for a second and to keep cached pages of unchanged files. |
+| `0020` vCPU priority | Each vCPU thread runs at `QOS_CLASS_USER_INTERACTIVE` and not at the default class, so macOS schedules the guest ahead of background work and on performance cores. |
 
 ### Renderer flags
 
