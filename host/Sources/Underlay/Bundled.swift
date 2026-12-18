@@ -69,6 +69,8 @@ enum Bundled {
         return n > 0 ? n : Int(ProcessInfo.processInfo.physicalMemory / 2 / (1 << 20))
     }
 
+    static var gpuMemoryMiB: Int { Int(ProcessInfo.processInfo.physicalMemory / 4 / (1 << 20)) }
+
     static var diskBytes: UInt64 {
         let n = Machines.current.diskGiB
         return UInt64(n > 0 ? n : 128) << 30
@@ -201,7 +203,7 @@ enum Bundled {
         try? FileManager.default.createDirectory(at: consoleLog.deletingLastPathComponent(),
                                                  withIntermediateDirectories: true)
         var args = ["--disk", disk.path, "--net", net.path, "--icd", icd.path, "--console", consoleLog.path,
-                    "--cpus", String(cpus), "--memory", String(memoryMiB)]
+                    "--cpus", String(cpus), "--memory", String(memoryMiB), "--gpu-memory", String(gpuMemoryMiB)]
         if FileManager.default.fileExists(atPath: repo.appendingPathComponent("underlay.db").path) {
             args += ["--share-ro", "underlay-repo=\(repo.path)"]
         }

@@ -1,0 +1,47 @@
+Base: mesa-26.3.1 (fec8830) + 0011
+Generated-by: LLM
+
+diff --git a/src/kosmickrisp/vulkan/kk_physical_device.c b/src/kosmickrisp/vulkan/kk_physical_device.c
+--- a/src/kosmickrisp/vulkan/kk_physical_device.c
++++ b/src/kosmickrisp/vulkan/kk_physical_device.c
+@@ -21,6 +21,7 @@
+
+ #include "util/disk_cache.h"
+ #include "util/mesa-blake3.h"
++#include "util/u_debug.h"
+ #include "git_sha1.h"
+
+ #include "vulkan/wsi/wsi_common.h"
+@@ -997,9 +998,11 @@
+ static uint64_t
+ kk_get_sysmem_heap_size(struct kk_physical_device *pdev)
+ {
+-   /* Report the recommended Metal working set size as the GPU heap size. This
+-    * is a fixed percent of the total available system memory. */
+-   return mtl_device_recommended_max_working_set_size(pdev->mtl_dev_handle);
++   uint64_t working_set_B =
++      mtl_device_recommended_max_working_set_size(pdev->mtl_dev_handle);
++   uint64_t cap_B = (uint64_t)debug_get_num_option("MESA_KK_HEAP_MIB", 0)
++                    << 20;
++   return cap_B ? MIN2(working_set_B, cap_B) : working_set_B;
+ }
+
+ static uint64_t
+diff --git a/src/kosmickrisp/vulkan/kk_device_memory.c b/src/kosmickrisp/vulkan/kk_device_memory.c
+--- a/src/kosmickrisp/vulkan/kk_device_memory.c
++++ b/src/kosmickrisp/vulkan/kk_device_memory.c
+@@ -141,6 +141,14 @@
+       mem->bo->gpu = mtl_buffer_get_gpu_address(mem->bo->map);
+       mem->bo->cpu = mtl_get_contents(mem->bo->map);
+    } else {
++      struct kk_physical_device *pdev = kk_device_physical(dev);
++      const struct kk_memory_heap *heap =
++         &pdev->mem_heaps[pdev->mem_types[pAllocateInfo->memoryTypeIndex].heapIndex];
++      if (mtl_device_current_allocated_size(pdev->mtl_dev_handle) +
++             aligned_size > heap->size) {
++         result = vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
++         goto fail_alloc;
++      }
+       result =
+          kk_alloc_bo(dev, &dev->vk.base, aligned_size, alignment, &mem->bo);
+       if (result != VK_SUCCESS)
