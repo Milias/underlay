@@ -47,7 +47,7 @@ enum MacApps {
         }
     }
 
-    private static func name(of url: URL) -> String {
+    static func name(of url: URL) -> String {
         let info = Bundle(url: url)?.localizedInfoDictionary ?? [:]
         let plain = Bundle(url: url)?.infoDictionary ?? [:]
         let name = (info["CFBundleDisplayName"] ?? plain["CFBundleDisplayName"] ?? plain["CFBundleName"]) as? String
@@ -66,7 +66,7 @@ enum MacApps {
         }
     }
 
-    private static func icon(of url: URL) -> Data? {
+    static func icon(of url: URL) -> Data? {
         let side = 128
         let image = NSWorkspace.shared.icon(forFile: url.path)
         guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8,

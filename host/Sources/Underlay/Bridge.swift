@@ -11,10 +11,14 @@ enum Bridge {
     /// Set by the app to the control socket's send.
     static var send: (Data) -> Void = { _ in }
 
-    static func post(_ topic: String, _ fields: [String]) {
+    static func post(_ topic: String, _ fields: [String], then bytes: Data = Data()) {
         var p = Data([UInt8(topic.utf8.count)])
         p.append(contentsOf: topic.utf8)
         p.append(contentsOf: fields.joined(separator: "\0").utf8)
+        if !bytes.isEmpty {
+            p.append(0)
+            p.append(bytes)
+        }
         guard p.count <= Proto.maxPayload else { return }
         if ProcessInfo.processInfo.environment["UNDERLAY_TRACE_BRIDGE"] != nil {
             NSLog("Underlay: bridge out: %@ %@", topic, fields.joined(separator: " | "))

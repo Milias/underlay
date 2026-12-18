@@ -19,8 +19,10 @@
 //! app: `notice` (application, summary, body) and `media-cmd` (play, pause,
 //! playpause, next, previous, stop) go up; `media` (state, title, artist,
 //! album, length and position in microseconds, the Mac application's name)
-//! and `mac-notice` (application, summary, body) come down.
+//! and `mac-notice` (application, summary, body, bundle identifier, then
+//! the application's icon as PNG bytes) come down.
 
+use anyhow::Context;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -31,13 +33,14 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use underlay_proto::agent::Msg;
-use underlay_proto::exec::is_web_address;
+use underlay_proto::exec::{MacApp, is_web_address};
 use underlay_proto::{Bridge, Error};
 
 const OPEN_URL: &str = "open-url";
 const OPEN_URL_UNOPENED: &str = "open-url-unopened";
 const MAC_NOTICE: &str = "mac-notice";
 const FROM_MAC_HINT: &str = "x-underlay-from-mac";
+const MAC_ICONS: &str = "underlay-mac-icons";
 
 const SCAN: Duration = Duration::from_secs(2);
 const RESTART: Duration = Duration::from_secs(10);
@@ -493,17 +496,48 @@ fn notices() -> zbus::Result<()> {
     Ok(())
 }
 
-fn show_mac_notice(conn: &Connection, b: &Bridge) -> zbus::Result<()> {
-    let [app, summary, body] = b.fields()[..] else {
-        return Err(zbus::Error::Failure(format!("a Mac notice of {} fields", b.fields().len())));
-    };
+struct MacNotice<'a> {
+    app: &'a str,
+    summary: &'a str,
+    body: &'a str,
+    bundle: &'a str,
+    icon: &'a [u8],
+}
+
+impl<'a> MacNotice<'a> {
+    fn parse(data: &'a [u8]) -> Option<MacNotice<'a>> {
+        let mut parts = data.splitn(5, |&byte| byte == 0);
+        let mut text = || std::str::from_utf8(parts.next()?).ok();
+        let (app, summary, body, bundle) = (text()?, text()?, text()?, text()?);
+        Some(MacNotice { app, summary, body, bundle, icon: parts.next().unwrap_or_default() })
+    }
+
+    fn saved_icon(&self) -> anyhow::Result<Option<PathBuf>> {
+        if self.icon.is_empty() || !MacApp::valid_id(self.bundle) {
+            return Ok(None);
+        }
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("no XDG_RUNTIME_DIR")?;
+        let dir = Path::new(&runtime).join(MAC_ICONS);
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("{}.png", self.bundle));
+        if std::fs::read(&path).ok().as_deref() != Some(self.icon) {
+            std::fs::write(&path, self.icon)?;
+        }
+        Ok(Some(path))
+    }
+}
+
+fn show_mac_notice(conn: &Connection, b: &Bridge) -> anyhow::Result<()> {
+    let notice = MacNotice::parse(&b.data).context("a Mac notice of fewer than four fields")?;
+    let icon = notice.saved_icon()?;
+    let icon = icon.as_deref().and_then(Path::to_str).unwrap_or_default();
     let hints = HashMap::from([(FROM_MAC_HINT, Value::from(true))]);
     conn.call_method(
         Some("org.freedesktop.Notifications"),
         "/org/freedesktop/Notifications",
         Some("org.freedesktop.Notifications"),
         "Notify",
-        &(app, 0u32, "", summary, body, Vec::<&str>::new(), hints, -1i32),
+        &(notice.app, 0u32, icon, notice.summary, notice.body, Vec::<&str>::new(), hints, -1i32),
     )?;
     Ok(())
 }
@@ -604,18 +638,4 @@ pub fn main() -> ! {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn media_reads_the_macs_fields() {
-        let b = Bridge::new("media", "playing\0Song\0Band\0Album\0200000000\05000000\0Spotify");
-        let m = Media::from(&b).unwrap();
-        assert!(m.playing && m.title == "Song" && m.artist == "Band" && m.length_us == 200_000_000);
-        assert!(m.position() >= 5_000_000 && m.position() <= 200_000_000);
-        assert_eq!(m.status(), "Playing");
-        assert!(m.metadata().contains_key("xesam:artist"));
-        assert!(Media::from(&Bridge::new("media", "none")).is_none());
-        assert!(Media::from(&Bridge::new("media", "")).is_none());
-    }
-}
+mod tests;

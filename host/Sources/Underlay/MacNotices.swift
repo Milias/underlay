@@ -13,6 +13,7 @@ final class MacNotices {
     private var connection: OpaquePointer?
     private var newestDelivered = Date().timeIntervalSinceReferenceDate
     private var logWatch: DispatchSourceFileSystemObject?
+    private var icons: [String: Data] = [:]
 
     func start() {
         guard sqlite3_open_v2(Self.database.path, &connection, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
@@ -58,15 +59,24 @@ final class MacNotices {
         while step == SQLITE_ROW {
             newestDelivered = sqlite3_column_double(statement, 2)
             if let notice = DeliveredNotice(statement) {
-                Bridge.post("mac-notice", [notice.app, notice.title, notice.body])
+                Bridge.post("mac-notice", [notice.app, notice.title, notice.body, notice.bundle], then: icon(of: notice))
             }
             step = sqlite3_step(statement)
         }
         if step != SQLITE_DONE { NSLog("Underlay: Mac notifications: %@", databaseError) }
     }
+
+    private func icon(of notice: DeliveredNotice) -> Data {
+        if let icon = icons[notice.bundle] { return icon }
+        let icon = notice.application.flatMap(MacApps.icon(of:)) ?? Data()
+        icons[notice.bundle] = icon
+        return icon
+    }
 }
 
 private struct DeliveredNotice {
+    let bundle: String
+    let application: URL?
     let app: String
     let title: String
     let body: String
@@ -82,8 +92,9 @@ private struct DeliveredNotice {
             return nil
         }
         let text = { (key: String) in request[key] as? String ?? "" }
-        app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier)?
-            .deletingPathExtension().lastPathComponent ?? identifier
+        bundle = identifier
+        application = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier)
+        app = application.map(MacApps.name(of:)) ?? identifier
         title = text("titl")
         body = [text("subt"), text("body")].filter { !$0.isEmpty }.joined(separator: "\n")
     }
