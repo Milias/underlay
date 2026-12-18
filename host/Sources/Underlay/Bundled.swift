@@ -85,6 +85,8 @@ enum Bundled {
     static var memoryMiB: Int { Machines.current.effectiveMemoryMiB }
     static var diskBytes: UInt64 { UInt64(Machines.current.effectiveDiskGB) << 30 }
 
+    static var gpuMemoryMiB: Int { Int(ProcessInfo.processInfo.physicalMemory / 4 / (1 << 20)) }
+
     /// Publish a disk only after its boot metadata is safely on disk.
     static func prepareDisk(encryption: DiskCreation? = nil, progress: ((Double, String) -> Void)? = nil) throws {
         let fm = FileManager.default
@@ -206,7 +208,7 @@ enum Bundled {
         try? FileManager.default.createDirectory(at: consoleLog.deletingLastPathComponent(),
                                                  withIntermediateDirectories: true)
         var args = ["--disk", disk.path, bridge == nil ? "--net" : "--bridge-socket", bridge ?? net.path, "--icd", icd.path, "--console", consoleLog.path,
-                    "--cpus", String(cpus), "--memory", String(memoryMiB)]
+                    "--cpus", String(cpus), "--memory", String(memoryMiB), "--gpu-memory", String(gpuMemoryMiB)]
         let machine = Machines.current
         if machine.startNested { args.append("--nested") }
         args += ["--kernel", kernel.path,

@@ -8,7 +8,7 @@ applied to the base listed below.
 |---|---|---|---|
 | [libkrun](#libkrun) | `stable-1.19.x` at `9624b41` (v1.19.8) | 30 | `vendor/build.sh`, with `git am` |
 | [virglrenderer](#virglrenderer) | `main` at `b3a13ac` | 3 | `vendor/build.sh`, with `git am` |
-| [Mesa](#mesa-kosmickrisp) | `mesa-26.3.1` | 15 | `vendor/build.sh`, with `git apply` |
+| [Mesa](#mesa-kosmickrisp) | `mesa-26.3.1` | 16 | `vendor/build.sh`, with `git apply` |
 | [Linux](#linux-kernel) | Arch Linux ARM's `linux-aarch64` 7.3.8 | 8 | `guest/kernel/PKGBUILD` |
 
 ## libkrun
@@ -130,6 +130,7 @@ Only KosmicKrisp is built:
 |---|---|---|
 | `0014` Surplus command buffers | A command pool keeps at most 32 free Metal command buffers and releases the rest. Previously it kept every one it made until it was destroyed. | — |
 | `0015` Shared command allocators | A command buffer holds its MTL4 command allocators from `vkBeginCommandBuffer` until it is reset, then returns them to its device, which resets them, keeps 8 and releases the rest. Previously every command pool kept its own allocators until it was destroyed. An allocator keeps the most memory it ever held, about 2.3 MB once it has encoded a render pass, and Zink keeps a command pool for every batch it has had in flight at once, until the GL context is destroyed. | 100 command pools reset after one render pass each: 8 allocators held, down from 100 |
+| `0016` Heap cap | With `MESA_KK_HEAP_MIB`, the heap is the smaller of that and the Metal device's recommended working set, and an allocation past it fails with `VK_ERROR_OUT_OF_DEVICE_MEMORY`. The app sets a quarter of the Mac's memory through `underlayd --gpu-memory`. Previously the guest saw the whole working set, 51.84 GiB on a 64 GB Mac, and a page's accelerated canvas could fill it. | Zen opening an arXiv PDF: `underlayd` holds at 23.8 GB, where it reached 49.4 GB within 10 s and left the Mac 0.2 GB free |
 
 ### Draw performance
 

@@ -52,6 +52,9 @@ struct Args {
     /// Guest memory in MiB.
     #[arg(long, default_value_t = 8192)]
     memory: u32,
+    /// The most memory, in MiB, the guest's Vulkan may allocate on the Mac's GPU.
+    #[arg(long, value_name = "MIB")]
+    gpu_memory: Option<u32>,
     /// Use libkrun’s default page reporting for diagnostic comparisons.
     #[arg(long)]
     no_reclaim_memory: bool,
@@ -281,7 +284,12 @@ fn main() -> Result<()> {
     }
     // SAFETY: still single-threaded; the Vulkan loader reads this when
     // virglrenderer starts, after krun_start_enter.
-    unsafe { std::env::set_var("VK_DRIVER_FILES", &icd) };
+    unsafe {
+        std::env::set_var("VK_DRIVER_FILES", &icd);
+        if let Some(mib) = args.gpu_memory {
+            std::env::set_var("MESA_KK_HEAP_MIB", mib.to_string());
+        }
+    }
     shaders::configure_cache();
     shaders::count();
     if let Some(log) = &args.shader_log {
