@@ -375,24 +375,45 @@ final class PointerCapture {
         guard !on else { return }
         on = true
         trackpad?.enable(true)
-        CGWarpMouseCursorPosition(park)
-        CGAssociateMouseAndMouseCursorPosition(0)
+        warp(to: park)
         if !hidden { NSCursor.hide(); hidden = true }
         if log { NSLog("Underlay: the guest has the pointer") }
     }
 
-    /// Moves the parked cursor. Associating again after the warp spares the
-    /// quarter second macOS otherwise ignores the mouse for.
+    /// Moves the parked cursor.
     func park(_ point: CGPoint) {
         guard on else { return }
+        warp(to: point)
+    }
+
+    private var unreportedWarp = CGVector.zero
+    private var warpedAt: TimeInterval = 0
+
+    /// Associating again after the warp spares the quarter second macOS
+    /// otherwise ignores the mouse for.
+    private func warp(to point: CGPoint) {
+        if let cursor = CGEvent(source: nil)?.location {
+            unreportedWarp.dx += point.x - cursor.x
+            unreportedWarp.dy += point.y - cursor.y
+            warpedAt = ProcessInfo.processInfo.systemUptime
+        }
         CGWarpMouseCursorPosition(point)
         CGAssociateMouseAndMouseCursorPosition(0)
+    }
+
+    private func motionWithoutWarp(_ e: NSEvent) -> CGVector {
+        let motion = CGVector(dx: e.deltaX, dy: e.deltaY)
+        guard unreportedWarp != .zero, e.timestamp > warpedAt else { return motion }
+        let rest = CGVector(dx: motion.dx - unreportedWarp.dx, dy: motion.dy - unreportedWarp.dy)
+        unreportedWarp = .zero
+        return hypot(rest.dx, rest.dy) < hypot(motion.dx, motion.dy) ? rest : motion
     }
 
     /// Gives the pointer back, the Mac's cursor where the guest's was.
     func end(at point: CGPoint?) {
         guard on else { return }
         on = false
+        unreportedWarp = .zero
         trackpad?.enable(false)
         mouse.releaseAll()
         if let point { CGWarpMouseCursorPosition(point) }
@@ -410,7 +431,8 @@ final class PointerCapture {
 
     func moved(_ e: NSEvent, scale: Double) {
         if fromTrackpad(e) { return }
-        mouse.move(dx: e.deltaX, dy: e.deltaY, scale: scale)
+        let motion = motionWithoutWarp(e)
+        mouse.move(dx: motion.dx, dy: motion.dy, scale: scale)
     }
 
     func button(_ e: NSEvent, down: Bool) {
