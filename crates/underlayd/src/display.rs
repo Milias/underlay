@@ -32,80 +32,94 @@ use std::time::{Duration, Instant};
 use underlay_proto::display::{CURSOR_MAX, RING};
 use underlay_proto::{DisplayState, EDID_BASE_LEN};
 
-const REPLUG_GAP: Duration = Duration::from_millis(300);
-
-/// Keep the latest request per port. Reconnect overlapping resizes in
-/// one snapshot so Linux cannot acknowledge one hotplug while missing
-/// another in the same burst of virtio configuration interrupts.
+/// A connected display whose size or monitor changes is a different monitor
+/// on the same port, or a new mode chosen on the Mac. The guest sees that as
+/// an unplug and a replug: compositors pick a mode when a display connects,
+/// and keep the old one, which may no longer exist, when only the mode list
+/// changes. The display stays unplugged until the guest has let it go, as the
+/// [`UnplugWitness`] says, so a guest slow to look cannot miss the unplug.
+///
+/// Keeps the latest request per port, so overlapping resizes of one display
+/// are plugged back as one.
 struct Port {
     mode: DisplayState,
-    pending: Option<(Instant, DisplayState)>,
+    replug: Option<DisplayState>,
 }
 
 impl Port {
     fn new(mode: DisplayState) -> Self {
-        Self { mode, pending: None }
+        Self { mode, replug: None }
     }
 
-    fn change(&mut self, next: DisplayState, now: Instant) {
+    /// Takes the app's change; true when it unplugs a connected display.
+    fn change(&mut self, next: DisplayState) -> bool {
         let replaced = (self.mode.width, self.mode.height, self.mode.edid) != (next.width, next.height, next.edid);
-        if next.enabled && (self.pending.is_some() || (self.mode.enabled && replaced)) {
-            let when = self.pending.map_or(now + REPLUG_GAP, |(when, _)| when);
-            self.pending = Some((when, next));
+        if next.enabled && self.replug.is_some() {
+            self.replug = Some(next);
+            false
+        } else if next.enabled && self.mode.enabled && replaced {
+            self.replug = Some(next);
             self.mode.enabled = false;
+            true
         } else {
-            self.pending = None;
+            self.replug = None;
             self.mode = next;
+            false
         }
     }
 
-    fn deadline(ports: &[Self]) -> Option<Instant> {
-        ports.iter().filter_map(|p| p.pending.map(|(when, _)| when)).max()
-    }
-
-    fn reconnect(ports: &mut [Self]) {
-        for port in ports {
-            if let Some((_, next)) = port.pending.take() {
-                port.mode = next;
-            }
-        }
+    fn plug_back(&mut self) -> bool {
+        let Some(next) = self.replug.take() else { return false };
+        self.mode = next;
+        true
     }
 }
 
 /// Which scanouts have a display, shared between the control socket, which
 /// the app updates it from, and libkrun, which asks when woken.
 pub struct Displays {
-    states: Mutex<Vec<Port>>,
+    states: Mutex<States>,
     wake_rx: OwnedFd,
     wake_tx: OwnedFd,
+}
+
+struct States {
+    ports: Vec<Port>,
+    unplug_witness: UnplugWitness,
+}
+
+/// Whose word lets an unplugged display go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnplugWitness {
+    /// The guest turning the scanout off, which its compositor does when it
+    /// sees the display go, if it was showing anything there.
+    ScanoutTurnedOff,
+    Agent,
 }
 
 impl Displays {
     pub fn new(states: Vec<DisplayState>) -> anyhow::Result<Displays> {
         let (wake_rx, wake_tx) = pacing::wake_pipe()?;
         Ok(Displays {
-            states: Mutex::new(states.into_iter().map(Port::new).collect()),
+            states: Mutex::new(States {
+                ports: states.into_iter().map(Port::new).collect(),
+                unplug_witness: UnplugWitness::ScanoutTurnedOff,
+            }),
             wake_rx,
             wake_tx,
         })
     }
 
-    /// Applies the app's changes and wakes libkrun to pass them on.
-    ///
-    /// A connected display whose size or monitor changes is a different
-    /// monitor on the same port, or a new mode chosen on the Mac. The guest
-    /// sees that as an unplug and a replug: compositors pick a mode when a display connects,
-    /// and keep the old one, which may no longer exist, when only the mode
-    /// list changes.
-    pub fn update(&'static self, changes: &[DisplayState]) {
-        let schedule;
+    /// Applies the app's changes, wakes libkrun to pass them on, and returns
+    /// the scanouts it unplugged.
+    pub fn update(&self, changes: &[DisplayState]) -> Vec<u32> {
+        let mut unplugged = Vec::new();
         {
             let mut states = self.states.lock().unwrap();
-            let waiting = Port::deadline(&states).is_some();
-            let now = Instant::now();
             for c in changes {
-                let Some(s) = states.get_mut(c.scanout as usize) else {
-                    log::warn!("display {} does not exist; the guest has {}", c.scanout, states.len());
+                let ports = states.ports.len();
+                let Some(port) = states.ports.get_mut(c.scanout as usize) else {
+                    log::warn!("display {} does not exist; the guest has {}", c.scanout, ports);
                     continue;
                 };
                 log::info!(
@@ -117,29 +131,46 @@ impl Displays {
                         "off".into()
                     }
                 );
-                s.change(*c, now);
+                if port.change(*c) {
+                    unplugged.push(c.scanout);
+                }
             }
-            schedule = !waiting && Port::deadline(&states).is_some();
         }
         self.wake();
-        if schedule {
-            std::thread::spawn(move || {
-                std::thread::sleep(REPLUG_GAP);
-                loop {
-                    let mut states = self.states.lock().unwrap();
-                    let Some(deadline) = Port::deadline(&states) else { return };
-                    let wait = deadline.saturating_duration_since(Instant::now());
-                    if wait.is_zero() {
-                        Port::reconnect(&mut states);
-                        drop(states);
-                        self.wake();
-                        return;
-                    }
-                    drop(states);
-                    std::thread::sleep(wait);
-                }
-            });
+        unplugged
+    }
+
+    pub fn unplugging(&self) -> Vec<u32> {
+        let states = self.states.lock().unwrap();
+        (states.ports.iter().enumerate())
+            .filter(|(_, port)| port.replug.is_some())
+            .map(|(scanout, _)| scanout as u32)
+            .collect()
+    }
+
+    pub fn set_unplug_witness(&self, witness: UnplugWitness) {
+        self.states.lock().unwrap().unplug_witness = witness;
+    }
+
+    pub fn agent_unplugged(&self, scanout: u32) {
+        self.plug_back(scanout, UnplugWitness::Agent);
+    }
+
+    fn scanout_turned_off(&self, scanout: u32) {
+        self.plug_back(scanout, UnplugWitness::ScanoutTurnedOff);
+    }
+
+    fn plug_back(&self, scanout: u32, witness: UnplugWitness) {
+        let mut states = self.states.lock().unwrap();
+        if witness != states.unplug_witness {
+            return;
         }
+        if !states.ports.get_mut(scanout as usize).is_some_and(Port::plug_back) {
+            return;
+        }
+        drop(states);
+        log::info!("display {scanout}: the guest let it go; plugged back");
+        self.wake();
     }
 
     fn wake(&self) {
@@ -148,7 +179,7 @@ impl Displays {
 
     fn mode(&self, id: u32) -> Option<krun_display_mode> {
         let states = self.states.lock().unwrap();
-        let s = states.get(id as usize)?.mode;
+        let s = states.ports.get(id as usize)?.mode;
         Some(krun_display_mode {
             enabled: s.enabled as u32,
             width: s.width,
@@ -543,6 +574,7 @@ impl Display {
                 p.reset(id, None);
             }
         }
+        self.displays.scanout_turned_off(id);
         Ok(())
     }
 
@@ -1072,6 +1104,9 @@ fn pixel(display: &mut Display, id: u32, y: usize) -> u32 {
 mod bench;
 
 #[cfg(test)]
+mod replug_tests;
+
+#[cfg(test)]
 mod damage_tests {
     use super::*;
 
@@ -1141,26 +1176,6 @@ mod damage_tests {
             blob.stride = 4;
             assert_eq!(display.present_blob(0, &blob, None), Err(krun::DISPLAY_ERR_INVALID_PARAM));
         });
-    }
-
-    #[test]
-    fn concurrent_replugs_are_independent_and_a_disconnect_wins() {
-        let start = DisplayState { enabled: true, width: 1920, height: 1080, ..Default::default() };
-        let mut ports = [Port::new(start), Port::new(DisplayState { scanout: 1, ..start })];
-        let large = DisplayState { width: 3840, height: 2160, ..start };
-        let other = DisplayState { scanout: 1, ..large };
-        let now = Instant::now();
-        let later = now + Duration::from_millis(50);
-        ports[0].change(large, now);
-        ports[1].change(other, later);
-        assert_eq!(Port::deadline(&ports), Some(later + REPLUG_GAP));
-        assert!(ports.iter().all(|p| !p.mode.enabled));
-        ports[1].change(DisplayState { enabled: false, ..other }, later);
-        ports[0].change(start, later);
-        assert_eq!(Port::deadline(&ports), Some(now + REPLUG_GAP));
-        Port::reconnect(&mut ports);
-        assert_eq!(ports[0].mode, start);
-        assert!(!ports[1].mode.enabled);
     }
 
     fn r(x0: u32, y0: u32, x1: u32, y1: u32) -> Region {
