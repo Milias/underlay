@@ -8,6 +8,7 @@
 # underlay-agent, underlay-guest and optional underlay-camera); the kit is their contents without what
 # only Arch uses, and the files here. Needs bsdtar and Python 3.
 set -euo pipefail
+umask 022
 here=$(cd "$(dirname "$0")" && pwd)
 pkgs=${1:?PKGDIR} out=${2:?OUT}
 mkdir -p "$out"

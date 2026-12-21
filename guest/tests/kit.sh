@@ -17,19 +17,22 @@ recipe=$guest/kernel/PKGBUILD
 release=$(sed -n 's/^pkgver=//p' "$recipe")-$(sed -n 's/^pkgrel=//p' "$recipe")-underlay-ARCH
 mkdir -p etc usr/lib/underlay usr/lib/systemd/system
 touch usr/lib/underlay/agent
+chmod 755 usr/lib/underlay/agent
 package underlay-agent underlay-agent aarch64 usr
 package underlay-guest underlay-guest any usr etc
 modules=usr/lib/modules/$release
 mkdir -p boot "$modules/kernel"
 echo driver > "$modules/kernel/driver.ko"
 echo image > boot/Image
-build() { "$guest/kit/build.sh" pkgs kit "$1"; }
+build() { (umask 077 && "$guest/kit/build.sh" pkgs kit "$1"); }
 repack() {
     echo "$1" > "usr/lib/modules/$release/test.ko"
     package linux-underlay kernel aarch64 usr/lib/modules boot
     build boot/Image
 }
 repack one
+agent_mode=$(bsdtar -tvzf kit/root.tar.gz usr/lib/underlay/agent | cut -c1-10)
+if [[ $agent_mode != -rwxr-xr-x ]]; then echo "the kit gave the agent $agent_mode"; exit 1; fi
 kernel=(pkgs/linux-underlay-*.gz)
 # Build the conflicting names inside the archive so this also exercises
 # case-insensitive hosts. Both file contents must affect the kit version.
