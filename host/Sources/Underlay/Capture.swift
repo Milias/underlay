@@ -448,15 +448,48 @@ final class PointerCapture {
         guard CGAssociateMouseAndMouseCursorPosition(0) == .success else { return }
         on = true
         trackpad?.enable(true)
-        CGWarpMouseCursorPosition(park)
+        warp(to: park)
         if !hidden { NSCursor.hide(); hidden = true }
         if log { NSLog("Underlay: the guest has the pointer") }
+    }
+
+    /// Moves the parked cursor.
+    func park(_ point: CGPoint) {
+        guard on else { return }
+        warp(to: point)
+    }
+
+    private var unreportedWarp = CGVector.zero
+    private var warpedAt: TimeInterval = 0
+
+    /// Associating again after the warp spares the quarter second macOS
+    /// otherwise ignores the mouse for.
+    private func warp(to point: CGPoint) {
+        if let cursor = CGEvent(source: nil)?.location {
+            unreportedWarp.dx += point.x - cursor.x
+            unreportedWarp.dy += point.y - cursor.y
+            warpedAt = ProcessInfo.processInfo.systemUptime
+        }
+        CGWarpMouseCursorPosition(point)
+        CGAssociateMouseAndMouseCursorPosition(0)
+    }
+
+    /// macOS reports a warp again in the delta of the first mouse event after
+    /// it: Linux would take it as motion. Events queued before the warp pass
+    /// as they are.
+    private func motionWithoutWarp(_ e: NSEvent) -> CGVector {
+        let motion = CGVector(dx: e.deltaX, dy: e.deltaY)
+        guard unreportedWarp != .zero, e.timestamp > warpedAt else { return motion }
+        let rest = CGVector(dx: motion.dx - unreportedWarp.dx, dy: motion.dy - unreportedWarp.dy)
+        unreportedWarp = .zero
+        return hypot(rest.dx, rest.dy) < hypot(motion.dx, motion.dy) ? rest : motion
     }
 
     /// Gives the pointer back, the Mac's cursor where the guest's was.
     func end(at point: CGPoint?) {
         guard on else { return }
         on = false
+        unreportedWarp = .zero
         // Return the system cursor before waiting for a raw input lock
         // or writing any release events to an unresponsive guest.
         if let point { CGWarpMouseCursorPosition(point) }
@@ -468,7 +501,8 @@ final class PointerCapture {
     }
 
     func moved(_ e: NSEvent) {
-        moved(dx: e.deltaX, dy: e.deltaY)
+        let motion = motionWithoutWarp(e)
+        moved(dx: motion.dx, dy: motion.dy)
     }
 
     func moved(dx: Double, dy: Double) {

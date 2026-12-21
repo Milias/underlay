@@ -79,6 +79,12 @@ enum Config {
         set { d.set(newValue, forKey: "clipboardToMac") }
     }
 
+    /// Linux takes the pointer while it is in front, for its own touchpad
+    /// gestures. Off unless switched on: the guest follows the Mac's cursor
+    /// over its displays, as fast and as far as macOS moves it, and the
+    /// cursor goes on to a display that shows macOS.
+    static var linuxTakesPointer: Bool { flag("linuxTakesPointer", default: false) }
+
     /// The Mac's localhost reaches what listens in Linux (underlayd,
     /// forward.rs). On unless switched off; read at each start.
     static var forwardPorts: Bool {
