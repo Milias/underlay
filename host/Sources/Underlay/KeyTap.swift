@@ -4,8 +4,9 @@
 // play, next, previous) come as system-defined events and go to the guest
 // the same way; brightness stays with macOS. While a guest window is the
 // key window of the active app, the tap hands every key event to that
-// window's input and swallows it. Other events, and keys while another app
-// is in front, go on as usual. Needs the Accessibility permission; without
+// window's input and swallows it. Other events, the Ctrl-arrows the app
+// posts to Mission Control itself, and keys while another app is in front,
+// go on as usual. Needs the Accessibility permission; without
 // it the guest gets what AppKit delivers.
 import AppKit
 import ApplicationServices
@@ -86,15 +87,15 @@ final class KeyTap {
             if type.rawValue == KeyTap.systemDefined { return media(event) }
             return Unmanaged.passUnretained(event)
         }
-        // In the background the app takes one chord, Ctrl-Opt-Cmd-H, which
-        // brings it back; every other key stays with macOS.
+        // In the background the app takes two chords, Ctrl-Opt-Cmd-H and U,
+        // which bring it back; every other key stays with macOS.
         if !NSApp.isActive {
             guard type == .keyDown, let e = NSEvent(cgEvent: event), backgroundShortcut(e) else {
                 return Unmanaged.passUnretained(event)
             }
             return nil
         }
-        guard let view = target(), let e = NSEvent(cgEvent: event) else {
+        guard let view = target(), let e = NSEvent(cgEvent: event), !Spaces.isPosted(event) else {
             return Unmanaged.passUnretained(event)
         }
         switch type {
@@ -110,10 +111,10 @@ final class KeyTap {
         return nil
     }
 
-    // The tap consumes H before the registered hot key sees it. Run the
-    // same switch command outside the tap so it can restore hidden windows.
+    // The tap consumes H and U before the registered hot keys see them. Run
+    // the same command outside the tap so it can restore hidden windows.
     func backgroundShortcut(_ event: NSEvent) -> Bool {
-        guard event.keyCode == 0x04,
+        guard [0x04, 0x20].contains(event.keyCode),
               event.modifierFlags.isSuperset(of: [.control, .option, .command]) else { return false }
         if !event.isARepeat {
             DispatchQueue.main.async { [chord] in _ = chord(event) }

@@ -174,6 +174,7 @@ final class App: NSObject, NSApplicationDelegate {
     /// The app of macOS's that was last the active one.
     var lastOther: NSRunningApplication?
     var flipKey: HotKey?
+    var guestSpaceKey: HotKey?
     /// The guest's screens are put away for the settings window.
     var away = false
     var settingsFromLinux = false
@@ -263,6 +264,10 @@ final class App: NSObject, NSApplicationDelegate {
             flipKey = HotKey(key: kVK_ANSI_D, id: 2) { [weak self] in
                 guard self?.library?.model.practice?.active != true else { return }
                 self?.flipDisplayUnderPointer()
+            }
+            guestSpaceKey = HotKey(key: kVK_ANSI_U, id: 3) { [weak self] in
+                guard self?.library?.model.practice?.active != true else { return }
+                self?.everyDisplayToGuest()
             }
         }
         lastOther = NSWorkspace.shared.frontmostApplication.flatMap { $0 == .current ? nil : $0 }
@@ -1113,9 +1118,12 @@ final class App: NSObject, NSApplicationDelegate {
 
     /// The app's own shortcuts, Ctrl-Opt-Cmd with: Q shuts the guest down
     /// and quits (again: stops it at once), H hides Underlay to get back to
-    /// macOS, comma opens the settings, S suspends the guest, R restarts
-    /// it, F shows or hides the stutter figures, T starts and ends a frame
-    /// trace. W switches between titled and covering windows.
+    /// macOS, U takes every display to the guest's Space, comma opens the
+    /// settings, S suspends the guest, R restarts it, F shows or hides the
+    /// stutter figures, T starts and ends a frame trace. W switches between
+    /// titled and covering windows. Left and Right switch the display the
+    /// cursor is on one Space left or right, as Mission Control's Ctrl-Left
+    /// and Ctrl-Right.
     func chord(_ e: NSEvent) -> Bool {
         // macOS's lock chord, which the guest does not get.
         if e.keyCode == 0x0C, e.modifierFlags.intersection([.control, .option, .command, .shift]) == [.control, .command] {
@@ -1130,7 +1138,8 @@ final class App: NSObject, NSApplicationDelegate {
         // The list of these has done its work, or was not wanted.
         escapeTimer?.invalidate()
         escapeTimer = nil
-        let ours: Set<UInt16> = [0x0C, 0x04, 0x2B, 0x01, 0x0F, 0x03, 0x11, 0x02, UInt16(kVK_ANSI_W)]
+        let ours: Set<UInt16> = [0x0C, 0x04, 0x2B, 0x01, 0x0F, 0x03, 0x11, 0x02, UInt16(kVK_ANSI_W),
+                                 UInt16(kVK_ANSI_U), UInt16(kVK_LeftArrow), UInt16(kVK_RightArrow)]
         guard ours.contains(e.keyCode) else { return false }
         // A held chord repeats; one press is one act.
         guard !e.isARepeat else { return true }
@@ -1146,6 +1155,11 @@ final class App: NSObject, NSApplicationDelegate {
             hideEscape()
         case 0x04:
             switchDesktop()
+        case UInt16(kVK_ANSI_U):
+            everyDisplayToGuest()
+        case UInt16(kVK_LeftArrow), UInt16(kVK_RightArrow):
+            let steps = e.keyCode == UInt16(kVK_RightArrow) ? 1 : -1
+            Spaces.afterRelease { Spaces.move(steps) }
         case 0x2B:
             showLibrary(settings: true)
         case 0x01:
