@@ -148,7 +148,7 @@ final class Remote {
                 app.setOwner(o, of: d.id)
             }
         case "flip": app.flipDisplayUnderPointer()
-        case "mac": NSApp.hide(nil)
+        case "mac": app.leaveForMacOS()
         case "suspend": app.suspendGuest()
         case "restart": app.restartGuest()
         case "stop": app.stop()

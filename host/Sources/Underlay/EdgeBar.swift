@@ -164,7 +164,7 @@ extension App {
                           action: { [weak self] in self?.performGuestAction($0) },
                           mac: { [weak self] in
                               self?.hideEdgeBar()
-                              NSApp.hide(nil)
+                              self?.leaveForMacOS()
                           },
                           gone: { [weak self] in
                               self?.hideEdgeBar()

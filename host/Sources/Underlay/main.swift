@@ -115,6 +115,9 @@ final class App: NSObject, NSApplicationDelegate {
     var modes: [Int: ScreenMode] = [:]
     var placements: [Proto.Placement] = []
     var edidWatch: Edid.Watch?
+    let fullScreen = FullScreenQueue()
+    var tripOnReturn = false
+    var spaceTrip: SpaceTrip?
     var vm: Process?
     var network: Process?
     var stopping = false
@@ -288,10 +291,6 @@ final class App: NSObject, NSApplicationDelegate {
         }
 
         NSApp.setActivationPolicy(.regular)
-        if !options.windowed, !away {
-            // Nothing of macOS shows while the guest is in front.
-            NSApp.presentationOptions = App.guestPresentation
-        }
         if !options.background, !away { NSApp.activate() }
         syncScreens(initial: true)
         if options.background { NSApp.hide(nil) }
@@ -331,6 +330,7 @@ final class App: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification,
                                                object: nil, queue: .main) { [weak self] note in
             if note.object is ScreenWindow { self?.takePointer() }
+            self?.windows.values.forEach { $0.yield(to: note.object as? NSWindow) }
             Gamepads.shared.focusChanged()
         }
         NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification,
@@ -521,7 +521,6 @@ final class App: NSObject, NSApplicationDelegate {
         DiskLock.shared.begin(nil)
         if stopping { return vmGone() }
         guard options.bundled, !options.background else { fail(error.localizedDescription) }
-        NSApp.presentationOptions = []
         NSApp.activate()
         Ask.failed("Couldn’t start \(Machines.current.name)", error)
         openAgain = !quitting
@@ -641,7 +640,7 @@ final class App: NSObject, NSApplicationDelegate {
 
     var canChangePresentation: Bool {
         launched && !options.background && guestVisible && !stopping && !restarting &&
-            !changingPresentation && !windows.isEmpty && NSApp.modalWindow == nil &&
+            !changingPresentation && !fullScreen.isBusy && !windows.isEmpty && NSApp.modalWindow == nil &&
             library?.window.attachedSheet == nil && !windows.values.contains { $0.attachedSheet != nil }
     }
 
@@ -656,8 +655,8 @@ final class App: NSObject, NSApplicationDelegate {
         }
     }
 
-    func changePresentation(recovering: Bool = false) {
-        if !recovering { desktopReturn.cancel() }
+    func changePresentation() {
+        desktopReturn.cancel()
         let screens = Screens.current()
         guard screens.count == windows.count,
               windows.allSatisfy({ screens[$0.key]?.id == slotDisplay[$0.key] }),
@@ -670,7 +669,6 @@ final class App: NSObject, NSApplicationDelegate {
         releasePointer()
         if library?.isVisible == true { library?.window.close() }
         options.windowed.toggle()
-        NSApp.presentationOptions = options.windowed ? [] : App.guestPresentation
         let machine = options.bundled ? Machines.current : nil
         for (slot, window) in windows {
             guard let screen = screens[slot]?.screen else { continue }
@@ -681,11 +679,13 @@ final class App: NSObject, NSApplicationDelegate {
         }
         sendNotches()
         if NSApp.isHidden { NSApp.unhideWithoutActivation() }
+        windows.values.forEach { $0.orderFront(nil) }
+        focus.makeKeyAndOrderFront(nil)
         if options.windowed {
-            windows.values.forEach { $0.orderFront(nil) }
-            if recovering { focus.recoverOnCurrentSpace() } else { focus.makeKeyAndOrderFront(nil) }
+            fullScreen.leave(Array(windows.values))
         } else {
-            GuestSpace.restore(Array(windows.values), focus: focus)
+            windows.values.forEach { $0.settleOnDesktop() }
+            fullScreen.enter(Array(windows.values))
         }
         changingPresentation = false
         if pendingScreenChange {
@@ -739,7 +739,8 @@ final class App: NSObject, NSApplicationDelegate {
                 let mode = Screens.mode(screen, edids: edids)
                 // By the display's identity: a window that is hidden with
                 // the app has no screen to compare.
-                if windows[slot] != nil, slotDisplay[slot] != shown.id {
+                if let window = windows[slot],
+                   slotDisplay[slot] != shown.id || window.presentation != ScreenWindow.Presentation(screen: screen, covering: !options.windowed) {
                     close(slot)
                 }
                 if windows[slot] == nil {
@@ -750,7 +751,7 @@ final class App: NSObject, NSApplicationDelegate {
                 } else if modes[slot] != mode {
                     windows[slot]!.cover(screen)
                     changes.append(state(slot, mode, on: true))
-                } else if !options.windowed, windows[slot]!.frame != screen.frame {
+                } else if !options.windowed, windows[slot]!.frame != screen.frame || windows[slot]!.display != Screens.id(screen) {
                     // The same display at another place in the arrangement.
                     windows[slot]!.cover(screen)
                 }
@@ -771,7 +772,7 @@ final class App: NSObject, NSApplicationDelegate {
         if arrangement(of: screens) != placements { sendPlacements(of: screens) }
         guard guestVisible else {
             // Screens that came while the settings show wait with the rest.
-            windows.values.forEach { $0.orderOut(nil) }
+            if options.windowed { windows.values.forEach { $0.orderOut(nil) } }
             return
         }
         if windows.isEmpty, !options.windowed, !initial, !NSApp.isHidden {
@@ -1060,11 +1061,20 @@ final class App: NSObject, NSApplicationDelegate {
         if !options.background { pacer.trackVisibility(of: win) }
         windows[slot] = win
         win.view.onRateChange = { [weak self] in self?.reattachLinks(slot) }
+        win.fullScreenSettled = { [weak self] in self?.fullScreen.forget($0) }
         display.trace.attach(slot, to: win.view)
         showHUD(slot)
         // Not while on macOS: showing a window would bring the app back.
         // Coming back to Linux shows every one of them.
-        if guestVisible, !NSApp.isHidden { win.makeKeyAndOrderFront(nil) }
+        if guestVisible, !NSApp.isHidden {
+            win.makeKeyAndOrderFront(nil)
+            fullScreen.enter([win])
+            win.settleOnDesktop { [weak self, weak win] in
+                guard let self, let win else { return }
+                spaceTrip = SpaceTrip(windows: [win])
+                spaceTrip?.start()
+            }
+        }
     }
 
     /// The stutter figures over a screen, as the "hud" default says.
@@ -1079,7 +1089,7 @@ final class App: NSObject, NSApplicationDelegate {
         display.trace.detach(slot)
         display.setLayer(nil, for: UInt32(slot))
         pacers.removeValue(forKey: slot)?.stop()
-        windows[slot]?.close()
+        windows[slot].map { fullScreen.forget($0); $0.close() }
         windows[slot] = nil
     }
 
@@ -1095,7 +1105,7 @@ final class App: NSObject, NSApplicationDelegate {
         let showing = windows.values.contains { $0.presentedOnCurrentDesktop }
         if guestVisible, showing, !NSApp.isHidden, NSApp.isActive || mixed {
             hideEscape()
-            NSApp.hide(nil)
+            leaveForMacOS()
         } else {
             goToLinux()
         }
@@ -1266,7 +1276,6 @@ final class App: NSObject, NSApplicationDelegate {
         NSLog("Underlay: the guest stopped by itself (%@)", how)
         hideEscape()
         releasePointer()
-        NSApp.presentationOptions = []
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Linux stopped unexpectedly"
@@ -1282,7 +1291,6 @@ final class App: NSObject, NSApplicationDelegate {
         NSApp.activate()
         switch alert.runModalOverScreens() {
         case .alertFirstButtonReturn:
-            if !options.windowed, guestVisible { NSApp.presentationOptions = App.guestPresentation }
             reboot()
         case .alertThirdButtonReturn:
             NSWorkspace.shared.activateFileViewerSelecting([Bundled.underlaydLog, Bundled.consoleLog])

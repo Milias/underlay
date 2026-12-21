@@ -3,7 +3,7 @@ import AppKit
 /// One bounded attempt per explicit return. Queued work from a previous
 /// return must never bring Linux back after the user has left it.
 struct DesktopReturn {
-    enum Action { case finish, retry, window, release }
+    enum Action { case finish, retry, release }
     private var attempt: UUID?
 
     mutating func begin() -> UUID {
@@ -14,14 +14,13 @@ struct DesktopReturn {
 
     mutating func cancel() { attempt = nil }
 
-    mutating func check(_ id: UUID, step: Int, eligible: Bool, visible: Bool, windowed: Bool) -> Action {
+    mutating func check(_ id: UUID, step: Int, eligible: Bool, visible: Bool) -> Action {
         guard id == attempt else { return .finish }
         guard eligible, !visible else {
             cancel()
             return .finish
         }
         if step == 0 { return .retry }
-        if step == 1, !windowed { return .window }
         cancel()
         return .release
     }
@@ -36,20 +35,18 @@ extension App {
     private func checkReturn(_ id: UUID, step: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + (step == 0 ? 0.4 : 0.8)) { [weak self] in
             guard let self else { return }
+            let stillArriving = self.spaceTrip?.isRunning == true || self.fullScreen.isBusy
+            if stillArriving { return self.checkReturn(id, step: step) }
             let eligible = self.canChangePresentation && NSApp.isActive && !NSApp.isHidden &&
                 self.library?.isVisible != true && !self.windows.values.contains { $0.isMiniaturized } &&
                 (NSApp.keyWindow == nil || NSApp.keyWindow is ScreenWindow)
             let visible = (NSApp.keyWindow as? ScreenWindow)?.presentedOnCurrentDesktop == true
-            switch self.desktopReturn.check(id, step: step, eligible: eligible, visible: visible,
-                                            windowed: self.options.windowed) {
+            switch self.desktopReturn.check(id, step: step, eligible: eligible, visible: visible) {
             case .finish: return
             case .retry:
                 self.recordDesktop(.retry)
                 self.releasePointer()
                 self.activateGuest(recovering: true)
-            case .window:
-                self.recordDesktop(.fallback)
-                self.changePresentation(recovering: true)
             case .release:
                 self.recordDesktop(.unavailable)
                 self.parkGuest()

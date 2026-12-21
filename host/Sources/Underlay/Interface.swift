@@ -7,13 +7,6 @@ import AppKit
 import SwiftUI
 
 extension App: NSMenuDelegate, NSMenuItemValidation {
-    /// While the guest is in front nothing of macOS shows and nothing of
-    /// it answers: no Dock, no menu bar, and with process switching off no
-    /// Cmd-Tab and no Mission Control, whose keys and trackpad gestures
-    /// are the guest's then. The app's own chords are the way out.
-    static let guestPresentation: NSApplication.PresentationOptions =
-        [.hideDock, .hideMenuBar, .disableProcessSwitching]
-
     func setupStatusItem() {
         guard statusItem == nil else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -284,14 +277,6 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
             windows.values.forEach { $0.view.input.releaseAll() }
             releasePointer()
             if settingsFromLinux { clipboard.leaving() }
-            windows.values.forEach { $0.orderOut(nil) }
-            NSApp.presentationOptions = []
-            if NSApp.isHidden {
-                // Unhiding brings back what was showing: put it away again
-                // before anything is drawn.
-                NSApp.unhideWithoutActivation()
-                windows.values.forEach { $0.orderOut(nil) }
-            }
         }
         installMainMenu(true, guest: options.bundled)
         guard !options.background else { return }
@@ -350,8 +335,6 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
         desktopReturn.cancel()
         parked = true
         settingsFromLinux = false
-        // Give macOS control back before sending any guest key releases.
-        NSApp.presentationOptions = []
         releasePointer()
         if sleep.paused {
             CameraSharing.shared.suspended = true
@@ -359,12 +342,33 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
         }
         hideEscape()
         hideEdgeBar()
-        windows.values.forEach { $0.orderOut(nil) }
+        if options.windowed { windows.values.forEach { $0.orderOut(nil) } }
         recordDesktop(.park)
-        if library?.isVisible != true, NSApp.isActive { NSApp.hide(nil) }
+        if library?.isVisible != true, NSApp.isActive { leaveForMacOS() }
         windows.values.forEach { $0.view.input.releaseAll() }
         Gamepads.shared.focusChanged()
         clipboard.leaving()
+    }
+
+    /// The app hides and every display goes to the Space before the guest's,
+    /// since a full-screen Space stays on its display when its app hides. The
+    /// next return takes every display back.
+    func leaveForMacOS() {
+        NSApp.hide(nil)
+        guard !options.windowed else { return }
+        tripOnReturn = true
+        spaceTrip = SpaceTrip(windows: Array(windows.values), offset: -1)
+        spaceTrip?.start()
+    }
+
+    /// Every display to the guest's Space, the guest in front.
+    func everyDisplayToGuest() {
+        guard NSApp.isActive, !away else {
+            tripOnReturn = true
+            return goToLinux()
+        }
+        spaceTrip = SpaceTrip(windows: Array(windows.values))
+        spaceTrip?.start()
     }
 
     /// Only an explicit return to Linux releases a guest pause.
@@ -380,7 +384,6 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
         parked = false
         if library?.isVisible == true { library?.window.close() }
         installMainMenu(false)
-        NSApp.presentationOptions = options.windowed ? [] : App.guestPresentation
         if sleep.paused {
             sleep.resume()
             recordDesktop(.resume)
@@ -402,7 +405,7 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
                 if recovering { focus.recoverOnCurrentSpace() } else { focus.makeKeyAndOrderFront(nil) }
                 focus.makeFirstResponder(focus.view)
             } else {
-                GuestSpace.restore(Array(windows.values), focus: focus)
+                focus.makeKeyAndOrderFront(nil)
             }
         }
         // Already active when returning from the library. Otherwise
@@ -414,9 +417,17 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
     /// The guest's screens are in front again.
     func cameBack() {
         guard guestVisible else { return }
-        // Every one of them: unhiding is left to bring back only what it
-        // remembers, and with several displays that has not been all.
-        windows.values.forEach { $0.orderFront(nil) }
+        // Unhiding brings back only the windows that showed when the app
+        // hid, not those of screens that came meanwhile.
+        windows.values.filter { !$0.isVisible }.forEach { $0.orderFront(nil) }
+        if !options.windowed {
+            windows.values.forEach { $0.settleOnDesktop() }
+            fullScreen.enter(Array(windows.values))
+        }
+        if tripOnReturn {
+            tripOnReturn = false
+            everyDisplayToGuest()
+        }
         // Hiding the app can stop a view's display link just as ordering
         // its window out for the library does. Rebind once it is on screen.
         windows.keys.forEach(reattachLinks)
@@ -488,8 +499,9 @@ final class EscapeOverlay {
     private let panel: NSPanel
 
     init(over window: NSWindow, stopping: Bool) {
+        let windowed = (window as? ScreenWindow)?.isWindowed ?? true
         let host = NSHostingView(rootView: EscapeView(stopping: stopping, compact: window.frame.width < 660,
-                                                      mode: .presentation(windowed: window.styleMask.contains(.titled))))
+                                                      mode: .presentation(windowed: windowed)))
         let size = host.fittingSize
         let f = window.frame
         panel = NSPanel(contentRect: NSRect(x: f.midX - size.width / 2, y: f.midY - size.height / 2,

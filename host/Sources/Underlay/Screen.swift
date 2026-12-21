@@ -188,58 +188,46 @@ final class ScreenView: NSView {
     }
 }
 
-/// A visible window can still belong to the desktop where it was hidden.
-/// Only an explicit return to Linux should move covering windows between
-/// Spaces. Leaving them on every Space would cover unrelated desktops.
-@MainActor protocol GuestSpaceWindow: AnyObject {
-    var isOnActiveSpace: Bool { get }
-    var isVisible: Bool { get }
-    var occlusionState: NSWindow.OcclusionState { get }
-    func orderOut(_ sender: Any?)
-    func orderFront(_ sender: Any?)
-    func makeKeyAndOrderFront(_ sender: Any?)
-}
-
-extension GuestSpaceWindow {
-    // AppKit can assign key status before the window reaches this Space.
-    @preconcurrency @MainActor var presentedOnCurrentDesktop: Bool {
+extension ScreenWindow {
+    /// AppKit can assign key status before the window reaches this Space.
+    var presentedOnCurrentDesktop: Bool {
         isVisible && isOnActiveSpace && occlusionState.contains(.visible)
     }
 }
 
-@preconcurrency @MainActor enum GuestSpace {
-    static func restore<Window: GuestSpaceWindow>(_ windows: [Window], focus: Window) {
-        // AppKit moves a .moveToActiveSpace window as it becomes key.
-        // Reorder stale windows even if one still reports itself as key.
-        // Restore the intended input display last.
-        for window in windows where window !== focus {
-            if window.isOnActiveSpace {
-                window.orderFront(nil)
-            } else {
-                window.orderOut(nil)
-                window.makeKeyAndOrderFront(nil)
-            }
-        }
-        if !focus.isOnActiveSpace { focus.orderOut(nil) }
-        focus.makeKeyAndOrderFront(nil)
-    }
-}
-
-final class ScreenWindow: NSWindow, NSWindowDelegate, GuestSpaceWindow {
+final class ScreenWindow: NSWindow, NSWindowDelegate {
     /// Over the menu bar, which a covering window hides, and so over every
     /// panel and alert.
     static let coveringLevel = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 1)
 
+    /// How the window shows its scanout. A full-screen window has a Space of
+    /// its own, which macOS keeps below the notch; on a panel with a notch the
+    /// window is a borderless one on a desktop Space, which covers the notch.
+    enum Presentation {
+        case windowed, fullScreen, notch
+
+        init(screen: NSScreen, covering: Bool) {
+            self = !covering ? .windowed : screen.safeAreaInsets.top > 0 ? .notch : .fullScreen
+        }
+    }
+
     let view: ScreenView
+    /// The display the window shows the scanout on. `screen` cannot say:
+    /// it is nil while the app is hidden.
+    private(set) var display: CGDirectDisplayID
+    private(set) var presentation: Presentation
     private var bar: WindowBar?
     private var windowedPlacement: (frame: NSRect, display: String)?
+    private var afterFullScreenExit: (() -> Void)?
     private static let titledStyle: NSWindow.StyleMask = [.titled, .resizable, .closable, .miniaturizable]
+
+    var isWindowed: Bool { presentation == .windowed }
 
     /// Keep the view and its live scanout, cursor, input translator and HUD.
     /// The covering frame must never become the saved window position.
     func setCovering(_ covering: Bool, on screen: NSScreen, machine: Machine?,
                      action: @escaping (GuestAction) -> Void) {
-        guard styleMask.contains(.titled) == covering else { return }
+        guard isWindowed == covering else { return }
         view.input.releaseAll()
         if isMiniaturized { deminiaturize(nil) }
         if covering {
@@ -250,29 +238,57 @@ final class ScreenWindow: NSWindow, NSWindowDelegate, GuestSpaceWindow {
             }
             toolbar = nil
             bar = nil
-            styleMask = .borderless
-            configureCovering()
+            configure(Presentation(screen: screen, covering: true))
             cover(screen)
+            finishPresentationChange()
+        } else if styleMask.contains(.fullScreen) {
+            afterFullScreenExit = { [weak self] in
+                self?.showWindowed(on: screen, machine: machine, action: action)
+                self?.makeKeyAndOrderFront(nil)
+            }
         } else {
-            level = .normal
-            collectionBehavior = [.fullScreenNone]
-            styleMask = Self.titledStyle
-            hasShadow = true
-            installBar(on: screen, machine: machine, action: action)
+            showWindowed(on: screen, machine: machine, action: action)
         }
+    }
+
+    private func showWindowed(on screen: NSScreen, machine: Machine?, action: @escaping (GuestAction) -> Void) {
+        configure(.windowed)
+        installBar(on: screen, machine: machine, action: action)
+        finishPresentationChange()
+    }
+
+    private func finishPresentationChange() {
         makeFirstResponder(view)
         view.refreshCursor()
     }
 
-    private func configureCovering() {
-        level = Self.coveringLevel
-        // GuestSpace.restore orders each off-Space scanout back in.
-        collectionBehavior = [.fullScreenNone, .ignoresCycle, .stationary, .moveToActiveSpace]
-        hasShadow = false
+    private func configure(_ presentation: Presentation) {
+        self.presentation = presentation
+        switch presentation {
+        case .windowed:
+            level = .normal
+            collectionBehavior = [.fullScreenNone]
+            styleMask = Self.titledStyle
+            titleVisibility = .visible
+            titlebarAppearsTransparent = false
+            hasShadow = true
+        case .fullScreen:
+            level = .normal
+            collectionBehavior = [.fullScreenNone]
+            styleMask = [.titled, .resizable, .fullSizeContentView]
+            titleVisibility = .hidden
+            titlebarAppearsTransparent = true
+            hasShadow = true
+        case .notch:
+            level = Self.coveringLevel
+            collectionBehavior = [.fullScreenNone, .ignoresCycle]
+            styleMask = .borderless
+            hasShadow = false
+        }
     }
 
     func installBar(on screen: NSScreen, machine: Machine?, action: @escaping (WindowBar.Action) -> Void) {
-        guard styleMask.contains(.titled) else { return }
+        guard isWindowed else { return }
         let desktop = machine?.desktop.flatMap(Desktop.init(name:))
         let detail = desktop.flatMap { $0 == .none ? nil : $0.title }
         let logo = machine.flatMap { DistroMark.logo($0.distro ?? "linux") }
@@ -332,14 +348,12 @@ final class ScreenWindow: NSWindow, NSWindowDelegate, GuestSpaceWindow {
         }
     }
 
-    /// Covering windows take the whole panel, the rows beside the notch
-    /// included; macOS's own full screen stops below the notch. They sit
-    /// above the menu bar, which the app hides while it is active.
     init(screen: NSScreen, input: InputTranslator, capture: PointerCapture, covering: Bool) {
+        let presentation = Presentation(screen: screen, covering: covering)
         view = ScreenView(frame: NSRect(origin: .zero, size: screen.frame.size), input: input, capture: capture)
-        super.init(contentRect: screen.frame,
-                   styleMask: covering ? [.borderless] : Self.titledStyle,
-                   backing: .buffered, defer: false)
+        display = Screens.id(screen)
+        self.presentation = presentation
+        super.init(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
         isReleasedWhenClosed = false
         acceptsMouseMovedEvents = true
         backgroundColor = .black
@@ -347,26 +361,33 @@ final class ScreenWindow: NSWindow, NSWindowDelegate, GuestSpaceWindow {
         // Keys go to the first responder, which is the window itself until
         // a click makes it the view: the guest's keys must not wait for one.
         initialFirstResponder = view
-        makeFirstResponder(view)
         delegate = self
-        if covering { configureCovering() }
-        else { collectionBehavior = [.fullScreenNone] }
+        configure(presentation)
+        makeFirstResponder(view)
         cover(screen)
     }
 
     func windowDidChangeScreen(_ notification: Notification) {
         // A resizable guest can move between screens without a hotplug.
         // Covering windows follow the explicit assignment in cover().
-        if styleMask.contains(.titled), let screen {
+        if isWindowed, let screen {
             view.setRefreshRate(screen.maximumFramesPerSecond)
         }
     }
 
     func cover(_ screen: NSScreen) {
+        display = Screens.id(screen)
         view.setRefreshRate(screen.maximumFramesPerSecond)
-        guard styleMask.contains(.titled) else {
+        switch presentation {
+        case .notch:
             setFrame(screen.frame, display: true)
+            settleOnDesktop()
             return
+        case .fullScreen:
+            if !styleMask.contains(.fullScreen) { setFrame(screen.frame, display: true) }
+            return
+        case .windowed:
+            break
         }
         let aspect = screen.frame.size
         guard aspect.width > 0, aspect.height > 0 else { return }
@@ -382,12 +403,111 @@ final class ScreenWindow: NSWindow, NSWindowDelegate, GuestSpaceWindow {
         setFrame(NSRect(origin: origin, size: size), display: true)
     }
 
+    /// Moves a window that covers the notch to its display's leftmost desktop
+    /// Space, and then calls `placed`. The window is on no Space until a
+    /// moment after it is ordered in, so this asks again until it is.
+    func settleOnDesktop(triesLeft: Int = 40, placed: @escaping () -> Void = {}) {
+        guard presentation == .notch, isVisible, triesLeft > 0 else { return }
+        if Spaces.moveToFirstDesktop(self) { return placed() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            self?.settleOnDesktop(triesLeft: triesLeft - 1, placed: placed)
+        }
+    }
+
+    /// The settings and the alerts are windows of the app: while one is key
+    /// the covering window leaves them its place.
+    func yield(to key: NSWindow?) {
+        if presentation == .notch || styleMask.contains(.fullScreen) {
+            level = key is ScreenWindow ? Self.coveringLevel : .normal
+        }
+    }
+
+    /// Told when a transition into or out of full screen has ended, or failed.
+    var fullScreenSettled: (ScreenWindow) -> Void = { _ in }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        yield(to: NSApp.keyWindow)
+        fullScreenSettled(self)
+    }
+
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { fullScreenSettled(self) }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        level = .normal
+        afterFullScreenExit?()
+        afterFullScreenExit = nil
+        fullScreenSettled(self)
+    }
+
+    func windowDidFailToExitFullScreen(_ window: NSWindow) { fullScreenSettled(self) }
+
+    /// While the guest is in front nothing of macOS shows: no Dock and no
+    /// menu bar. Mission Control still switches Spaces (the app's
+    /// Ctrl-Opt-Cmd-Left and Ctrl-Opt-Cmd-Right ask it to), and the app's own
+    /// chords are the way out.
+    func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposed: NSApplication.PresentationOptions)
+        -> NSApplication.PresentationOptions {
+        [.fullScreen, .hideDock, .hideMenuBar]
+    }
+
+    /// A window ordered front comes up on the active display, wherever
+    /// it was put.
+    func backToDisplay() {
+        guard let screen = NSScreen.screens.first(where: { Screens.id($0) == display }) else { return }
+        setFrame(screen.frame, display: false)
+    }
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
     // Borderless windows are otherwise kept below the menu bar.
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
-        styleMask.contains(.titled) ? super.constrainFrameRect(frameRect, to: screen) : frameRect
+        presentation == .notch ? frameRect : super.constrainFrameRect(frameRect, to: screen)
+    }
+}
+
+/// Takes windows into and out of full screen one after another: macOS can
+/// drop a transition that begins while another one runs.
+final class FullScreenQueue {
+    private var waiting: [ScreenWindow] = []
+    private var changing: ScreenWindow?
+
+    var isBusy: Bool { changing != nil }
+
+    /// The windows that are on screen and not full screen yet.
+    func enter(_ windows: [ScreenWindow]) {
+        queue(windows.filter { $0.isVisible && $0.presentation == .fullScreen && !$0.styleMask.contains(.fullScreen) })
+    }
+
+    /// The windows that are full screen.
+    func leave(_ windows: [ScreenWindow]) {
+        queue(windows.filter { $0.styleMask.contains(.fullScreen) })
+    }
+
+    /// The window's transition is over, or the window is gone.
+    func forget(_ window: ScreenWindow) {
+        waiting.removeAll { $0 === window }
+        if changing === window { changing = nil }
+        next()
+    }
+
+    private func queue(_ windows: [ScreenWindow]) {
+        waiting += windows.filter { window in window !== changing && !waiting.contains { $0 === window } }
+        next()
+    }
+
+    private func next() {
+        guard changing == nil, !waiting.isEmpty else { return }
+        let window = waiting.removeFirst()
+        changing = window
+        if !window.styleMask.contains(.fullScreen) {
+            window.backToDisplay()
+            // macOS takes a new window of an app in full screen into full
+            // screen itself, on the display of the app's key window: only a
+            // window put back on its own display may go.
+            window.collectionBehavior = [.fullScreenPrimary]
+        }
+        window.toggleFullScreen(nil)
     }
 }
 

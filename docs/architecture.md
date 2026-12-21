@@ -118,11 +118,25 @@ The same views keep their scanouts, surfaces and input translators.
 The app restores each window’s placement, updates the notch information
 and reattaches display links without changing guest display modes.
 
-A return from macOS restores the covering windows on the current Space.
-If the key window is still invisible after 400 ms, the app retries.
-After another 800 ms it tries a titled window. If that also fails, it
-releases input and hides the desktop. Each return has its own identifier.
-Leaving Linux, switching modes or starting a new return cancels stale work.
+In full screen each window is a macOS full-screen window on a Space of its
+own, so Mission Control lists the guest's screens and each display keeps
+its window. The window's presentation options hide the menu bar and the
+Dock. The app enters full screen one window after another, since macOS can
+drop a transition that starts while another runs, and puts a window back on
+its own display first: macOS takes a new window of an app in full screen
+into full screen itself, on the display of the app's key window. ⌃⌥⌘H hides
+the app and takes every display to the Space before the guest's, since a
+full-screen Space stays on its display when its app hides. The next return
+takes every display back to the guest's Space with Mission Control's
+Ctrl-Left and Ctrl-Right, one display after another with the cursor on it,
+since Mission Control moves the display the cursor is on. The settings and
+the alerts open over the guest's screens.
+
+A return from macOS brings the guest to the front. If the key window is
+still invisible after 400 ms, the app retries. After another 800 ms it tries
+a titled window. If that also fails, it releases input and hides the
+desktop. Each return has its own identifier. Leaving Linux, switching modes
+or starting a new return cancels stale work.
 
 A fully covered scanout still drains the display channel so the library
 can show a current preview. Underlay skips layer updates and display link
@@ -169,10 +183,15 @@ cursor travels as part of the frame.
 
 ### The notch
 
-In full screen the window covers the panel, including the area either side of
-the MacBook's notch, so the guest has every pixel. The rectangle hidden
-by the notch is published by the agent on the system bus so that a
-desktop can keep it clear:
+macOS stops a full-screen window below the notch. On a panel with a notch the
+window is therefore a borderless window above the menu bar, framed to the
+whole panel and moved to the leftmost desktop Space of the panel through the
+window server's private calls, so the panel needs a second desktop for macOS
+to keep one. While the settings or an alert is key, that window drops to the
+normal level and leaves them the front. The window covers the panel,
+including the area either side of the notch, so the guest has every pixel.
+The rectangle hidden by the notch is published by the agent on the system
+bus so that a desktop can keep it clear:
 
 ```sh
 busctl get-property org.underlay.Host /org/underlay/Host org.underlay.Host1 Notches
