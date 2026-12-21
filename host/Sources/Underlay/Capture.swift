@@ -483,6 +483,7 @@ final class PointerCapture {
 
     private var unreportedWarp = CGVector.zero
     private var warpedAt: TimeInterval = 0
+    private var lastMoveAt: TimeInterval = 0
 
     /// Associating again after the warp spares the quarter second macOS
     /// otherwise ignores the mouse for.
@@ -505,6 +506,13 @@ final class PointerCapture {
         let rest = CGVector(dx: motion.dx - unreportedWarp.dx, dy: motion.dy - unreportedWarp.dy)
         unreportedWarp = .zero
         return hypot(rest.dx, rest.dy) < hypot(motion.dx, motion.dy) ? rest : motion
+    }
+
+    /// A screen's view hears every mouse move twice, from its tracking area
+    /// and from its window, which accepts mouse-moved events.
+    func firstHearing(_ e: NSEvent) -> Bool {
+        defer { lastMoveAt = e.timestamp }
+        return e.timestamp != lastMoveAt
     }
 
     /// Gives the pointer back, the Mac's cursor where the guest's was.

@@ -191,6 +191,7 @@ final class ScreenView: NSView {
 
     private func move(_ e: NSEvent) {
         if capture.on {
+            guard capture.firstHearing(e) else { return }
             // macOS can drop a cursor set while the app was coming to the
             // front, and the parked cursor never moves to ask again.
             if NSCursor.current != blank { blank.set() }
