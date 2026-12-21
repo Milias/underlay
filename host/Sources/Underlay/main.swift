@@ -288,6 +288,7 @@ final class App: NSObject, NSApplicationDelegate {
         display.onCursor = { [weak self] scanout, cursor in
             self?.windows[Int(scanout)]?.view.setCursor(cursor)
         }
+        display.onPointerScanout = { [weak self] scanout in self?.guestPointerMoved(to: Int(scanout)) }
         display.start()
         boot()
         if trackpadSize != nil {
@@ -303,6 +304,7 @@ final class App: NSObject, NSApplicationDelegate {
                                                object: nil, queue: .main) { [weak self] _ in self?.syncScreens() }
         edidWatch = Edid.watch { [weak self] in self?.syncScreens() }
 
+        WindowServer.setCursorFromBehind()
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             self?.chord(e) == true ? nil : e
         }
@@ -875,11 +877,24 @@ final class App: NSObject, NSApplicationDelegate {
         edgePressure = 0
         NSLog("Underlay: the pointer goes over to macOS on %@", there.name)
         releasePointer(at: globalPoint(beyond))
-        // The keys follow: the app that had them before this one has them
-        // again. Only stepping down leaves this app the active one.
+        handKeysToMacApp()
+    }
+
+    /// The keys follow the pointer to macOS: the app that had them before
+    /// this one has them again. Only stepping down leaves this app the
+    /// active one.
+    private func handKeysToMacApp() {
         let other = lastOther.flatMap { $0.isTerminated ? nil : $0 }
             ?? NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
         if other?.activate() != true { NSApp.deactivate() }
+    }
+
+    /// The Mac's pointer left a display of Linux's for one of macOS's.
+    func pointerLeftLinux() {
+        guard mixed, !capture.on, NSApp.isActive, !options.windowed,
+              Screens.display(at: NSEvent.mouseLocation)?.owner == .mac else { return }
+        NSLog("Underlay: the pointer goes over to macOS")
+        handKeysToMacApp()
     }
 
     /// The Mac's pointer came onto a display of Linux's while macOS had it:
@@ -936,8 +951,12 @@ final class App: NSObject, NSApplicationDelegate {
         return window
     }
 
+    /// Whether every display shows the guest: none has moved to a Space of
+    /// macOS's (Mission Control's Ctrl-Left and Ctrl-Right).
+    var guestOnEveryDisplay: Bool { windows.values.allSatisfy(\.isOnActiveSpace) }
+
     private func reconcileInput() {
-        if inputWindow == nil {
+        if inputWindow == nil || !guestOnEveryDisplay {
             if capture.on { windows.values.forEach { $0.view.input.releaseAll() } }
             releasePointer()
         } else {
@@ -949,12 +968,12 @@ final class App: NSObject, NSApplicationDelegate {
     func takePointer() {
         // Not while the settings show: the pointer is macOS's then, whatever
         // else (a change of screens, the menu bar coming back) asks.
-        guard !options.windowed, !options.background, !capture.on, edgeBar == nil,
-              let screen = inputWindow?.screen else { return }
+        guard Config.linuxTakesPointer, !options.windowed, !options.background, !capture.on, edgeBar == nil,
+              guestOnEveryDisplay, let screen = inputWindow?.screen else { return }
         capture.begin(park: globalPoint(parkingPlace(on: screen)))
         guard capture.on else { return }
         recordDesktop(.capture)
-        windows.values.forEach { $0.view.overlay.show(true); $0.view.refreshCursor() }
+        windows.values.forEach { $0.view.refreshCursor() }
         // A cursor set as the app comes to the front can be lost: set it
         // again once activation has settled.
         for delay in [0.1, 0.5] {
@@ -973,6 +992,28 @@ final class App: NSObject, NSApplicationDelegate {
             .max { $0.view.overlay.moved < $1.view.overlay.moved }
     }
 
+    /// The Mac's hidden cursor waits on the display the guest's pointer is
+    /// on, which is the one Mission Control's keys switch the Space of.
+    func parkPointer(on slot: Int) {
+        guard capture.on, let screen = windows[slot]?.screen else { return }
+        capture.park(globalPoint(parkingPlace(on: screen)))
+    }
+
+    /// The guest's pointer went to another screen. When the guest moved it
+    /// there itself, as a workspace switch does, the Mac's cursor follows,
+    /// so the two stay one pointer. Only while the mouse is still: in a
+    /// fast crossing the guest's report trails the mouse.
+    func guestPointerMoved(to slot: Int) {
+        if capture.on { return parkPointer(on: slot) }
+        guard NSApp.isActive, !away, let w = windows[slot], w.isOnActiveSpace,
+              !w.frame.contains(NSEvent.mouseLocation),
+              CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .mouseMoved) > 0.25 else { return }
+        let point = w.view.overlay.hotSpot() ?? NSPoint(x: w.view.bounds.midX, y: w.view.bounds.midY)
+        CGWarpMouseCursorPosition(globalPoint(w.convertPoint(toScreen: w.view.convert(point, to: nil))))
+        // Spares the quarter second macOS ignores the mouse for after a warp.
+        CGAssociateMouseAndMouseCursorPosition(1)
+    }
+
     /// macOS takes the pointer back, its cursor where the guest's was.
     func releasePointer(at place: CGPoint? = nil) {
         guard capture.on else { return }
@@ -983,7 +1024,7 @@ final class App: NSObject, NSApplicationDelegate {
         }
         capture.end(at: point)
         recordDesktop(.release)
-        windows.values.forEach { $0.view.overlay.show(false); $0.view.refreshCursor() }
+        windows.values.forEach { $0.view.refreshCursor() }
     }
 
     /// AppKit's screen coordinates (origin bottom left of the first screen)
@@ -1059,12 +1100,13 @@ final class App: NSObject, NSApplicationDelegate {
             self?.pointerMoved(dx: dx, dy: dy, dragging: dragging)
         }
         win.view.onEntered = { [weak self, weak win] point in win.map { self?.enterFromMac($0, at: point) } }
+        win.view.onExited = { [weak self] in self?.pointerLeftLinux() }
         let pacer = Pacer(scanout: UInt32(slot), view: win.view) { [weak self] in self?.control.send($0) }
         pacers[slot] = pacer
-        win.view.overlay.show(capture.on)
         display.setLayer(win.view.tiles, pacer: pacer, overlay: win.view.overlay, for: UInt32(slot))
         if !options.background { pacer.trackVisibility(of: win) }
         windows[slot] = win
+        win.view.refreshCursor()
         win.view.onRateChange = { [weak self] in self?.reattachLinks(slot) }
         win.fullScreenSettled = { [weak self] in self?.fullScreen.forget($0) }
         display.trace.attach(slot, to: win.view)

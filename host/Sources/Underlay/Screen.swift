@@ -5,6 +5,11 @@ import AppKit
 final class ScreenView: NSView {
     let input: InputTranslator
     let capture: PointerCapture
+    /// Whether the window covers its display. The overlay then draws the
+    /// guest's cursor where the guest puts it, since the guest's compositor
+    /// reports no hot spot, and the Mac's cursor is a blank one: wearing the
+    /// guest's image it would sit off from where clicks land.
+    var covering: Bool
     /// A hidden view may have no window.screen. Remember the panel's
     /// requested rate across ordering out, reattachment and sleep.
     private(set) var preferredRate: CAFrameRateRange = .default
@@ -17,7 +22,8 @@ final class ScreenView: NSView {
         onRateChange?()
     }
 
-    /// The guest's cursor, drawn while the guest owns the pointer.
+    /// The guest's cursor, drawn while the guest holds the pointer or the
+    /// pointer is on one of its screens.
     let overlay = CursorOverlay()
     /// The guest's screen.
     let tiles = Tiles()
@@ -35,9 +41,10 @@ final class ScreenView: NSView {
         return NSCursor(image: image, hotSpot: .zero)
     }()
 
-    init(frame: NSRect, input: InputTranslator, capture: PointerCapture) {
+    init(frame: NSRect, input: InputTranslator, capture: PointerCapture, covering: Bool) {
         self.input = input
         self.capture = capture
+        self.covering = covering
         super.init(frame: frame)
         wantsLayer = true
         layer = CALayer()
@@ -60,10 +67,53 @@ final class ScreenView: NSView {
     /// The Mac's pointer came onto the view, at this point of it.
     var onEntered: ((NSPoint) -> Void)?
 
+    /// The Mac's pointer left the view.
+    var onExited: (() -> Void)?
+
     // Told also while another app is active (the tracking area below):
     // with a display of macOS's beside this one, the pointer coming over
-    // is what makes the app active.
-    override func mouseEntered(with e: NSEvent) { onEntered?(convert(e.locationInWindow, from: nil)) }
+    // is what makes the app active. Coming from another app's window, the
+    // cursor is that app's, which `NSCursor.current` does not know.
+    override func mouseEntered(with e: NSEvent) {
+        ScreenView.refreshEvery()
+        if !capture.on { shownCursor.set() }
+        onEntered?(convert(e.locationInWindow, from: nil))
+    }
+
+    /// A cursor set by the frontmost app stays until that app sets another:
+    /// macOS asks no one while the pointer is over another app's window,
+    /// the menu bar or the Dock, so the blank cursor would stay until a click.
+    override func mouseExited(with event: NSEvent) {
+        ScreenView.refreshEvery()
+        giveCursorBackIfOutside()
+        onExited?()
+    }
+
+    private static func refreshEvery() {
+        NSApp.windows.compactMap { $0 as? ScreenWindow }.forEach { $0.view.refreshCursor() }
+    }
+
+    private func giveCursorBackIfOutside() {
+        guard covering, !capture.on, ScreenView.under(NSEvent.mouseLocation) == nil else { return }
+        // A window of the app in front sets that app's cursor itself, and
+        // the arrow would come over it.
+        if !NSApp.isActive, ScreenView.frontAppOwnsWindowUnderPointer() { return }
+        NSCursor.arrow.set()
+    }
+
+    private static func frontAppOwnsWindowUnderPointer() -> Bool {
+        guard let front = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let pointer = CGEvent(source: nil)?.location,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                       kCGNullWindowID) as? [[String: Any]] else { return false }
+        let top = windows.first { window in
+            guard (window[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: bounds) else { return false }
+            return rect.contains(pointer)
+        }
+        return top?[kCGWindowOwnerPID as String] as? pid_t == front
+    }
 
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -103,6 +153,7 @@ final class ScreenView: NSView {
     /// short and the parked cursor would show.
     func refreshCursor() {
         window?.invalidateCursorRects(for: self)
+        overlay.show(covering && guestHasPointer)
         // The parked cursor does not move, so no cursor update would come.
         if capture.on {
             blank.set()
@@ -114,7 +165,11 @@ final class ScreenView: NSView {
     /// While the guest has the pointer the Mac's cursor waits, parked, and
     /// the overlay draws the guest's: a cursor set then would show at the
     /// parking place, so it is the blank one.
-    private var shownCursor: NSCursor { capture.on ? blank : cursor ?? blank }
+    private var shownCursor: NSCursor { covering || capture.on ? blank : cursor ?? blank }
+
+    /// The guest's cursor shows while the guest holds the pointer or the
+    /// pointer is on one of its screens; elsewhere macOS's cursor is the one.
+    private var guestHasPointer: Bool { capture.on || ScreenView.under(NSEvent.mouseLocation) != nil }
 
     override func resetCursorRects() { addCursorRect(bounds, cursor: shownCursor) }
 
@@ -141,9 +196,32 @@ final class ScreenView: NSView {
             if NSCursor.current != blank { blank.set() }
             capture.moved(e)
             onCapturedMotion?(e.deltaX, e.deltaY, capture.dragging(e.type, buttons: NSEvent.pressedMouseButtons))
+        } else if covering {
+            // A drag's events come to the window it began in, wherever the
+            // mouse is. So do the key window's moves, but outside every
+            // screen those are macOS's, its cursor included.
+            let drag = e.type != .mouseMoved
+            (ScreenView.under(NSEvent.mouseLocation) ?? (drag ? self : nil))?.follow(NSEvent.mouseLocation)
         } else {
             input.move(to: convert(e.locationInWindow, from: nil), in: tiles.rect(in: bounds))
         }
+    }
+
+    /// The guest's screen at a point of the Mac's, if its display shows it.
+    private static func under(_ point: NSPoint) -> ScreenView? {
+        NSApp.windows.lazy.compactMap { $0 as? ScreenWindow }
+            .first { $0.isVisible && $0.isOnActiveSpace && $0.frame.contains(point) }?.view
+    }
+
+    /// The guest's pointer to where the Mac's cursor is.
+    private func follow(_ point: NSPoint) {
+        guard let window else { return }
+        let local = convert(window.convertPoint(fromScreen: point), from: nil)
+        input.move(to: local, in: tiles.rect(in: bounds))
+        // Past the screen's edge a drag goes on in the guest, its pointer
+        // held at the edge, and macOS's cursor shows where the mouse is.
+        let wanted = bounds.contains(local) ? shownCursor : NSCursor.arrow
+        if NSCursor.current != wanted { wanted.set() }
     }
 
     private func button(_ e: NSEvent, down: Bool) {
@@ -259,6 +337,7 @@ final class ScreenWindow: NSWindow, NSWindowDelegate {
 
     private func finishPresentationChange() {
         makeFirstResponder(view)
+        view.covering = !isWindowed
         view.refreshCursor()
     }
 
@@ -350,7 +429,8 @@ final class ScreenWindow: NSWindow, NSWindowDelegate {
 
     init(screen: NSScreen, input: InputTranslator, capture: PointerCapture, covering: Bool) {
         let presentation = Presentation(screen: screen, covering: covering)
-        view = ScreenView(frame: NSRect(origin: .zero, size: screen.frame.size), input: input, capture: capture)
+        view = ScreenView(frame: NSRect(origin: .zero, size: screen.frame.size), input: input, capture: capture,
+                          covering: covering)
         display = Screens.id(screen)
         self.presentation = presentation
         super.init(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)

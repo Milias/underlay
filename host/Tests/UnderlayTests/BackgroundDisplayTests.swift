@@ -5,7 +5,7 @@ import Testing
 
 @Test @MainActor func coveredScanoutDefersLayersAndReplaysLatestCompleteSurface() throws {
     let capture = PointerCapture(trackpad: nil, mouse: MouseInput { _ in })
-    let view = ScreenView(frame: .zero, input: InputTranslator(scanout: 0) { _, _ in }, capture: capture)
+    let view = ScreenView(frame: .zero, input: InputTranslator(scanout: 0) { _, _ in }, capture: capture, covering: false)
     var reports = [Data]()
     let pacer = Pacer(scanout: 0, view: view) { reports.append($0) }
     defer { pacer.stop() }

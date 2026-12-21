@@ -78,7 +78,7 @@ import Testing
 
 @MainActor private func testScreenView() -> ScreenView {
     let capture = PointerCapture(trackpad: nil, mouse: MouseInput { _ in })
-    return ScreenView(frame: .zero, input: InputTranslator(scanout: 0) { _, _ in }, capture: capture)
+    return ScreenView(frame: .zero, input: InputTranslator(scanout: 0) { _, _ in }, capture: capture, covering: false)
 }
 
 @Test @MainActor func hiddenDisplayRetainsRefreshRate() {

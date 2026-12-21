@@ -285,7 +285,21 @@ It excludes key values, window titles and notification text.
 In windowed mode macOS keeps the pointer. The guest receives absolute
 coordinates inside each Linux window.
 
-In full screen with Linux in front, the guest owns the pointer. The trackpad's
+In full screen, macOS keeps the pointer too, and the guest's pointer follows
+the Mac's cursor over the Linux displays: it goes as fast and as far as macOS
+moves it, and on to a display that shows macOS. The app draws the guest's
+cursor where the guest puts it, since the guest's compositor reports no hot
+spot, while the pointer is on a Linux display, and the Mac's cursor is blank
+there. The app sets the cursor from behind through the window server's
+`SetsCursorInBackground` property, so it changes as the pointer crosses a
+Linux display's edge whichever app is in front. When the guest moves its own
+pointer to another display, as a workspace switch does, the Mac's cursor
+follows while the mouse is still. A trackpad scroll that begins with two
+fingers goes to the guest's touchpad as their contacts, so libinput scrolls
+by finger.
+
+With `defaults write <bundle id> linuxTakesPointer -bool YES`, in full screen
+with Linux in front, the guest owns the pointer. The trackpad's
 touches are forwarded as a multitouch touchpad of the same physical size
 (named "Underlay Touchpad"), and the guest's libinput interprets them.
 `underlay-guest` configures the touchpad with Apple's defaults:
@@ -300,7 +314,11 @@ each desktop, so the guest does not accelerate it a second time.
 
 The Mac's own cursor is hidden and detached from the mouse while the app
 is in front. When the app loses focus, macOS regains the pointer at the
-position of the guest's cursor.
+position of the guest's cursor. The hidden cursor waits on the display the
+guest's pointer is on, whose Space Mission Control switches, and a display
+that shows a Space of macOS's gives macOS the pointer until the guest is on
+every display again. A warp of the hidden cursor is left out of the next
+mouse event's motion, and a move that the view hears twice is sent once.
 
 ## Sound
 
