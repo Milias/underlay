@@ -64,11 +64,12 @@ enum Evdev {
     ]
 
     /// Media keys, which macOS sends as system-defined events (NX_KEYTYPE_*),
-    /// to Linux KEY_*: volume, mute, play, next, previous, fast-forward,
-    /// rewind. Brightness and the keyboard backlight are left to macOS: the
-    /// guest has neither to drive.
+    /// to Linux KEY_*: volume, mute, play, next, previous. A Mac keyboard's
+    /// F9 and F7 send fast-forward and rewind, which macOS plays as next and
+    /// previous, and so do they in Linux. Brightness and the keyboard
+    /// backlight are left to macOS: the guest has neither to drive.
     static let mediaKeys: [Int: UInt16] = [
-        0: 115, 1: 114, 7: 113, 16: 164, 17: 163, 18: 165, 19: 208, 20: 168,
+        0: 115, 1: 114, 7: 113, 16: 164, 17: 163, 18: 165, 19: 163, 20: 165,
     ]
 
     /// The modifier flag each modifier key toggles, to tell press from
