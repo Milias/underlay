@@ -54,6 +54,12 @@ final class TrackpadInput {
     private let lock = NSRecursiveLock()
     /// The guest has the trackpad; raw contacts are dropped otherwise.
     private var enabled = false
+    /// The Mac has the pointer and two fingers are scrolling over Linux:
+    /// their contacts go to the guest, which scrolls by them itself, until
+    /// the fingers are no longer two.
+    private var scrolling = false
+    private var rawFingers = 0
+    private var rawSeen = -TimeInterval.infinity
 
     init(size: (width: Int, height: Int), now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          send: @escaping ([Proto.Event]) -> Void) {
@@ -72,7 +78,17 @@ final class TrackpadInput {
     func enable(_ on: Bool) {
         lock.lock(); defer { lock.unlock() }
         enabled = on
+        scrolling = false
         if !on { resetAfterWake() }
+    }
+
+    /// Main thread: macOS began a scroll over Linux while the Mac has the
+    /// pointer. True when it is two fingers on the trackpad, whose contacts
+    /// now go to the guest.
+    func scrollBegan() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        scrolling = rawFingers == 2 && now() - rawSeen <= Self.staleAfter
+        return scrolling
     }
 
     /// The last finger left within `seconds`: mouse events macOS makes of
@@ -165,12 +181,18 @@ final class TrackpadInput {
     /// Takes MultitouchSupport's contacts on the trackpad now; any thread.
     func updateRaw(_ contacts: [Contact]) {
         lock.lock(); defer { lock.unlock() }
-        guard enabled, usingRaw || !contacts.isEmpty else { return }
         // The private framework's record layout is not guaranteed. A
         // malformed sample cannot drive integer coordinates or refresh
         // the reader's health while AppKit has valid positions.
         guard contacts.allSatisfy({ abs($0.x) < 2 && abs($0.y) < 2 &&
             (0...100).contains($0.major) && (0...100).contains($0.minor) }) else { return }
+        rawFingers = contacts.count
+        rawSeen = now()
+        if scrolling, !enabled, rawFingers != 2 {
+            scrolling = false
+            return resetAfterWake()
+        }
+        guard enabled || scrolling, usingRaw || !contacts.isEmpty else { return }
         // Do not change contact identities in the middle of a healthy
         // AppKit gesture. A raw sample can take over at the next touch.
         if !usingRaw, !synthetic, count > 0, now() - lastContact <= Self.staleAfter { return }
@@ -535,6 +557,19 @@ final class PointerCapture {
         if let trackpad, trackpad.representsMotion()
             || (!e.momentumPhase.isEmpty && trackpad.lifted(within: 3)) { return }
         mouse.scroll(e)
+    }
+
+    /// The scroll macOS is reporting goes to the guest as the trackpad's
+    /// contacts, not as its accelerated deltas.
+    private var scrollByContacts = false
+
+    /// The Mac has the pointer: true for a scroll event whose fingers the
+    /// guest has as touchpad contacts, momentum included; Linux scrolls by
+    /// the contacts with its own acceleration, and the event is dropped.
+    func scrolledByContacts(_ e: NSEvent) -> Bool {
+        guard let trackpad else { return false }
+        if e.phase == .began { scrollByContacts = trackpad.scrollBegan() }
+        return scrollByContacts && !(e.phase.isEmpty && e.momentumPhase.isEmpty)
     }
 
     func touches(_ e: NSEvent, in view: NSView) {
