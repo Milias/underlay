@@ -132,6 +132,8 @@ Underlay sends keys to Linux and reserves these Control-Option-Command shortcuts
 | ⌃⌥⌘R | Restart Linux |
 | ⌃⌥⌘Q | Shut Linux down and quit |
 | ⌃⌥⌘D | Switch the display under the pointer between systems in full screen with multiple displays |
+| ⌃⌥⌘U | Switch every display to the Space Linux is on, and Linux to the front |
+| ⌃⌥⌘←, ⌃⌥⌘→ | Switch the display under the pointer one Space left or right. Plain Ctrl-Left and Ctrl-Right go to Linux. |
 | ⌃⌥⌘F | Show or hide frame statistics |
 
 Hold Control–Option–Command in Linux to see the keys for switching to

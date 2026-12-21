@@ -261,9 +261,11 @@ struct GeneralTab: View {
 /// Keep the in-guest overlay and the library's shortcut reference in sync.
 enum GuestShortcut: String {
     case switchSystem = "H", settings = ",", window = "W", display = "D", statistics = "F"
+    case guestSpace = "U", spaceLeft = "←", spaceRight = "→"
     case suspend = "S", restart = "R", power = "Q"
 
-    static let navigation: [Self] = [.switchSystem, .window, .settings, .display, .statistics]
+    static let navigation: [Self] = [.switchSystem, .window, .settings, .display, .guestSpace, .spaceLeft, .spaceRight,
+                                     .statistics]
     static let machine: [Self] = [.suspend, .restart, .power]
 
     var title: String {
@@ -272,6 +274,9 @@ enum GuestShortcut: String {
         case .window: "Toggle Full Screen"
         case .settings: "Open Settings"
         case .display: "Switch the display under the pointer"
+        case .guestSpace: "Show Linux on every display"
+        case .spaceLeft: "Switch the display under the pointer one Space left"
+        case .spaceRight: "Switch the display under the pointer one Space right"
         case .statistics: "Toggle Frame Statistics"
         case .suspend: "Suspend"
         case .restart: "Restart"
