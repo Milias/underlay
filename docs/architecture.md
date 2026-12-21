@@ -180,9 +180,42 @@ busctl get-property org.underlay.Host /org/underlay/Host org.underlay.Host1 Notc
 ```
 
 Each entry is a scanout number followed by x, y, width and height in
-pixels. Scanout *n* is the output the guest names `Virtual-(n+1)`. The
-property emits `PropertiesChanged` when a display changes, and a display
+pixels. The property emits `PropertiesChanged` when a display changes, and a display
 without a notch is omitted.
+
+### Monitor identity and arrangement
+
+The guest is shown each display as the monitor it is. The app reads the
+EDIDs of the Mac's monitors from the IORegistry and matches each to its
+screen by the manufacturer, product and serial number in bytes 8 to 15 and
+by the serial text of its descriptor, which the screen's own registry entry
+states, since monitors of one model can share the numbers. `--display`
+carries the screen's size and the EDID's 128-byte base block as
+`WIDTHxHEIGHT@HZ/WIDTHMMxHEIGHTMM,edid=HEX`, and a display's state in the
+control protocol carries the block for a monitor whose EDID reaches the
+registry after its screen reaches AppKit. libkrun copies the manufacturer,
+product, serial number, manufacture date, name and serial string from the
+block and generates every timing from the mode the app presents. The kernel
+names each connector after the interface the block's video input definition
+gives.
+
+macOS has no EDID for the built-in panel, so the app presents one of its
+own: made by Apple, named Color LCD, and a digital input with no interface,
+which the kernel names `eDP-1`. It is also the identity of the built-in
+panel when its lid is closed at launch. Monitors are `DP-n`.
+
+Each scanout that has a screen has its top left corner in the Mac's
+arrangement, in the scanout's own pixels, sent to the agent, which publishes
+it on the system bus beside the notches:
+
+```sh
+busctl get-property org.underlay.Host /org/underlay/Host org.underlay.Host1 Placements
+# a(uii) 2 0 0 0 1 3840 0
+```
+
+Each entry is a scanout number followed by x and y, negative for a screen
+left of or above the main display. A scanout without a screen is omitted.
+The agent places sway's outputs by it.
 
 ### Frame statistics
 

@@ -14,6 +14,7 @@ struct ScreenMode: Equatable {
     var hz: Int
     var widthMM: Int
     var heightMM: Int
+    var edid: Data? = nil
 
     /// A scaled macOS desktop can have a backing store much larger than
     /// the actual panel. Keep its aspect ratio, rotation, refresh and EDID.
@@ -31,9 +32,11 @@ struct ScreenMode: Equatable {
     }
 
     /// underlayd's --display: the size goes into the display's EDID, from
-    /// which Linux's desktops choose a scale.
+    /// which Linux's desktops choose a scale, and the monitor's own EDID
+    /// block names it to the guest.
     var arg: String {
         "\(width)x\(height)@\(hz)" + (widthMM > 0 && heightMM > 0 ? "/\(widthMM)x\(heightMM)" : "")
+            + (edid.map { ",edid=" + $0.map { String(format: "%02x", $0) }.joined() } ?? "")
     }
 }
 
@@ -86,7 +89,8 @@ enum Screens {
     static let builtIn = 0
     /// What the built-in panel is assumed to be when it is not online at
     /// launch (lid closed): the 14-inch panel. Corrected when it appears.
-    static let builtInFallback = ScreenMode(width: 3024, height: 1964, hz: 120, widthMM: 0, heightMM: 0)
+    static let builtInFallback = ScreenMode(width: 3024, height: 1964, hz: 120, widthMM: 0, heightMM: 0,
+                                           edid: Edid.builtInPanel)
     static let externalFallback = ScreenMode(width: 2560, height: 1440, hz: 120, widthMM: 0, heightMM: 0)
 
     static func id(_ screen: NSScreen) -> CGDirectDisplayID {
@@ -124,6 +128,21 @@ enum Screens {
         }
         guard let panel = PanelTiming.panel(in: timings, desktop: screen.frame.size) else { return mode }
         return mode.capped(to: panel)
+    }
+
+    static func mode(_ screen: NSScreen, edids: [Data]) -> ScreenMode {
+        var identified = mode(screen)
+        identified.edid = Edid.base(of: id(screen), among: edids)
+        return identified
+    }
+
+    /// Where the screen is in the Mac's arrangement, whose origin is the main
+    /// display's top left corner, in the scanout's pixels.
+    static func placement(_ screen: NSScreen, scanout: Int) -> Proto.Placement {
+        let origin = CGDisplayBounds(id(screen)).origin
+        let scale = screen.backingScaleFactor
+        return Proto.Placement(scanout: UInt32(scanout), x: Int32((origin.x * scale).rounded()),
+                               y: Int32((origin.y * scale).rounded()))
     }
 
     /// The camera housing at the top of a MacBook's panel, in the scanout's
