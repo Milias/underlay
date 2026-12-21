@@ -23,8 +23,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-/// Compiles at once; Metal's compiler service runs them side by side.
-const WORKERS: usize = 8;
+/// Sources compiled at once; Metal's compiler service runs them side by side.
+const LIBRARY_COMPILERS: usize = 8;
+/// Render pipelines built at once. AGX dereferences a null program variant
+/// when several compilers build pipelines together, which killed underlayd
+/// at start; from libraries already compiled, one takes some 0.1 s for all.
+const PIPELINE_COMPILERS: usize = 1;
 /// A compile this long was not in Metal's cache.
 const COLD: Duration = Duration::from_millis(4);
 
@@ -147,18 +151,19 @@ pub fn start(log: &Path, seeds: &[PathBuf]) {
     }
 }
 
-/// Runs `one` over `items` on `WORKERS` threads, a compiler each; returns
+/// Runs `one` over `items` on `compilers` threads, a compiler each; returns
 /// how many were not in Metal's cache and how many failed.
 fn each<T: Sync>(
     device: &Retained<ProtocolObject<dyn MTLDevice>>,
     items: &[T],
+    compilers: usize,
     one: impl Fn(&Retained<ProtocolObject<dyn MTL4Compiler>>, &T) -> Option<()> + Sync,
 ) -> (usize, usize) {
     let next = AtomicUsize::new(0);
     let cold = AtomicUsize::new(0);
     let failed = AtomicUsize::new(0);
     std::thread::scope(|s| {
-        for _ in 0..WORKERS {
+        for _ in 0..compilers {
             s.spawn(|| {
                 let Ok(compiler) = device.newCompilerWithDescriptor_error(&MTL4CompilerDescriptor::new()) else {
                     return;
@@ -185,7 +190,8 @@ fn warm(sources: &HashMap<String, PathBuf>, pipelines: &[PathBuf]) {
     let started = Instant::now();
     let Some(device) = MTLCreateSystemDefaultDevice() else { return };
     let files: Vec<&PathBuf> = sources.values().collect();
-    let (cold, failed) = each(&device, &files, |compiler, path| library(compiler, path).map(|_| ()));
+    let (cold, failed) =
+        each(&device, &files, LIBRARY_COMPILERS, |compiler, path| library(compiler, path).map(|_| ()));
     log::info!(
         "shaders: {} warmed in {} ms, {} not cached before, {} failed",
         files.len(),
@@ -199,7 +205,8 @@ fn warm(sources: &HashMap<String, PathBuf>, pipelines: &[PathBuf]) {
     // The libraries are in Metal's cache by now, so each pipeline's two
     // cost little to make again here.
     let started = Instant::now();
-    let (cold, failed) = each(&device, pipelines, |compiler, path| pipeline(compiler, path, sources));
+    let (cold, failed) =
+        each(&device, pipelines, PIPELINE_COMPILERS, |compiler, path| pipeline(compiler, path, sources));
     log::info!(
         "shaders: {} pipelines warmed in {} ms, {} not cached before, {} failed",
         pipelines.len(),
