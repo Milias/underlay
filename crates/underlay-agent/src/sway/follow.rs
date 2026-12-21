@@ -43,6 +43,7 @@ fn follow(reapply: &Sender<()>) -> std::io::Result<()> {
                         eprintln!("sway at {}: {e}", thread_sock.display());
                     }
                     thread_listening.lock().unwrap().remove(&thread_sock);
+                    let _ = reapply.send(());
                 });
                 if let Err(e) = spawned {
                     eprintln!("starting a sway events thread: {e}");

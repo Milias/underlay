@@ -13,6 +13,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use underlay_proto::{Account, Clip, Error, Frame, Notch, Placement, Power, Prefs};
 use underlay_proto::agent::{self, Msg};
+use crate::display::{Displays, UnplugWitness};
 
 /// A stop belongs to this boot, even if the agent only connects later
 /// or is restarted while Linux is shutting down.
@@ -56,6 +57,7 @@ fn request_power_off(mut stream: &UnixStream) -> std::io::Result<()> {
 
 pub struct Agent {
     pub path: PathBuf,
+    displays: &'static Displays,
     connection: Mutex<Connection>,
     /// The latest notch of each scanout, for an agent that connects later.
     notches: Mutex<BTreeMap<u32, Notch>>,
@@ -83,12 +85,13 @@ impl Agent {
     /// Listens for the agent at a path of this process's own in the
     /// temporary directory (named so the app's sweep of dead processes'
     /// sockets removes it).
-    pub fn listen() -> Result<&'static Agent> {
+    pub fn listen(displays: &'static Displays) -> Result<&'static Agent> {
         let path = std::env::temp_dir().join(format!("underlay-{}-agent.sock", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).with_context(|| format!("listening at {}", path.display()))?;
         let agent: &'static Agent = Box::leak(Box::new(Agent {
             path,
+            displays,
             connection: Mutex::default(),
             notches: Mutex::new(BTreeMap::new()),
             placements: Mutex::new(Vec::new()),
@@ -178,6 +181,12 @@ impl Agent {
         for c in clip.into_iter().filter(|_| version >= 4) {
             self.send(Msg::Clip(c));
         }
+        if version >= 13 {
+            self.displays.set_unplug_witness(UnplugWitness::Agent);
+            for scanout in self.displays.unplugging() {
+                self.unplug(scanout);
+            }
+        }
         // After hello the agent sends its clipboard, for the app, that it
         // is suspended, and its listening ports.
         let gone = loop {
@@ -198,6 +207,7 @@ impl Agent {
                 Ok(Some(Msg::Bridge(b))) if b.topic.starts_with("share-live") || b.topic.starts_with("share-agent") => {
                 }
                 Ok(Some(Msg::Bridge(b))) => self.to_app(Frame::Bridge(b)),
+                Ok(Some(Msg::Unplugged { scanout })) => self.displays.agent_unplugged(scanout),
                 Ok(Some(m)) => log::warn!("agent: ignoring {m:?}"),
                 other => break other,
             }
@@ -205,6 +215,7 @@ impl Agent {
         let mut connection = self.connection.lock().unwrap();
         if connection.stream.as_ref().is_some_and(|c| same(c, &s)) {
             connection.stream = None;
+            self.displays.set_unplug_witness(UnplugWitness::ScanoutTurnedOff);
         }
         log::info!("agent: disconnected");
         gone.map(|_| ())
@@ -312,6 +323,12 @@ impl Agent {
         *self.placements.lock().unwrap() = list.clone();
         if *self.version.lock().unwrap() >= 12 && self.send(Msg::Placements(list.clone())) {
             log::info!("agent: placements {list:?}");
+        }
+    }
+
+    pub fn unplug(&self, scanout: u32) {
+        if *self.version.lock().unwrap() >= 13 && self.send(Msg::Unplug { scanout }) {
+            log::info!("agent: display {scanout} unplugged until the guest lets it go");
         }
     }
 
