@@ -19,7 +19,8 @@ pub fn main() {
     sessions.start();
     let follow = crate::prefs::Follow::default();
     follow.start();
-    let arrangement = crate::sway::Arrangement::start();
+    let unplugs = crate::unplugs::Unplugs::default();
+    let arrangement = crate::sway::Arrangement::start(unplugs.clone());
     let suspend = crate::suspend::Suspend::default();
     suspend.start();
     let ports = crate::ports::Ports::default();
@@ -35,7 +36,7 @@ pub fn main() {
         match connect() {
             Ok(conn) => {
                 wait = Duration::from_secs(1);
-                match serve(conn, &bus, &mut supplies, &sessions, &follow, &arrangement, &suspend, &ports, &desks) {
+                match serve(conn, &bus, &mut supplies, &sessions, &follow, &arrangement, &suspend, &ports, &desks, &unplugs) {
                     Ok(()) => eprintln!("the host closed the connection"),
                     Err(e) => eprintln!("{e:#}"),
                 }
@@ -92,6 +93,7 @@ fn serve(
     suspend: &crate::suspend::Suspend,
     ports: &crate::ports::Ports,
     desks: &crate::desk::Desks,
+    unplugs: &crate::unplugs::Unplugs,
 ) -> Result<()> {
     let mut out = Vec::new();
     Msg::Hello {
@@ -120,8 +122,12 @@ fn serve(
     ports.set_host(conn.try_clone().ok().filter(|_| version >= 8));
     // A host before protocol 9 carries nothing between the app and a desktop.
     desks.set_host(conn.try_clone().ok().filter(|_| version >= 9));
+    // A host before protocol 13 asks nothing of the guest's displays.
+    unplugs.set_host(conn.try_clone().ok().filter(|_| version >= 13));
     crate::unlock::report(desks);
-    let served = serve_messages(&mut conn, &mut buf, bus, supplies, sessions, follow, arrangement, suspend, desks);
+    let served =
+        serve_messages(&mut conn, &mut buf, bus, supplies, sessions, follow, arrangement, suspend, desks, unplugs);
+    unplugs.set_host(None);
     desks.set_host(None);
     ports.set_host(None);
     sessions.set_host(None);
@@ -139,6 +145,7 @@ fn serve_messages(
     arrangement: &crate::sway::Arrangement,
     suspend: &crate::suspend::Suspend,
     desks: &crate::desk::Desks,
+    unplugs: &crate::unplugs::Unplugs,
 ) -> Result<()> {
     let mut gamepads = crate::gamepad::Gamepads::default();
     while let Some(m) = read_msg(conn, buf)? {
@@ -149,7 +156,10 @@ fn serve_messages(
                 suspend.woke();
             }
             Msg::Sleep => suspend.mac_sleeping(),
-            Msg::Suspended | Msg::Ports(_) => bail!("the host sent a message that is the guest's to send"),
+            Msg::Suspended | Msg::Ports(_) | Msg::Unplugged { .. } => {
+                bail!("the host sent a message that is the guest's to send")
+            }
+            Msg::Unplug { scanout } => unplugs.requested(scanout),
             Msg::Notch(n) => {
                 let _ = bus.send(Update::Notch(n));
             }

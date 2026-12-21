@@ -25,8 +25,9 @@ pub const PORT: u32 = 1100;
 /// [`Msg::Bridge`]. Version 10 creates TCP relays only after a host
 /// explicitly requests localhost forwarding with `forward-v1`.
 /// Version 11 supports draining and mounting live shares in PID 1’s namespace.
-/// Version 12 [`Msg::Placements`].
-pub const VERSION: u32 = 12;
+/// Version 12 [`Msg::Placements`]. Version 13 [`Msg::Unplug`] and
+/// [`Msg::Unplugged`].
+pub const VERSION: u32 = 13;
 
 /// The guest's TCP ports that something listens on, for the host to
 /// forward its own localhost to. All of them each time.
@@ -103,6 +104,13 @@ pub enum Msg {
     /// (see [`Placement`]), all of them; sent on connecting and whenever
     /// they change.
     Placements(Vec<Placement>),
+    /// Host to guest: a scanout's display is unplugged until the guest
+    /// answers [`Msg::Unplugged`], so that it comes back at a new mode or as
+    /// a new monitor. `u32` scanout.
+    Unplug { scanout: u32 },
+    /// Guest to host: the guest's kernel has the scanout's display
+    /// disconnected and no compositor has an output for it. `u32` scanout.
+    Unplugged { scanout: u32 },
 }
 
 const HELLO: u16 = 1;
@@ -118,6 +126,8 @@ const SUSPENDED: u16 = 10;
 const PORTS: u16 = 11;
 const BRIDGE: u16 = 12;
 const PLACEMENTS: u16 = 13;
+const UNPLUG: u16 = 14;
+const UNPLUGGED: u16 = 15;
 
 impl Msg {
     /// The message's name, for logs that should not hold a copy's bytes.
@@ -136,6 +146,8 @@ impl Msg {
             Msg::Ports(_) => "ports",
             Msg::Bridge(_) => "bridge",
             Msg::Placements(_) => "placements",
+            Msg::Unplug { .. } => "unplug",
+            Msg::Unplugged { .. } => "unplugged",
         }
     }
 
@@ -155,6 +167,8 @@ impl Msg {
             Msg::Sleep => (SLEEP, &[]),
             Msg::Suspended => (SUSPENDED, &[]),
             Msg::SetTime { unix_ns } => (SET_TIME, &unix_ns.to_le_bytes()),
+            Msg::Unplug { scanout } => (UNPLUG, &scanout.to_le_bytes()),
+            Msg::Unplugged { scanout } => (UNPLUGGED, &scanout.to_le_bytes()),
             Msg::Notch(n) => {
                 notch = n.to_bytes();
                 (NOTCH, &notch)
@@ -223,11 +237,17 @@ impl Msg {
             (PREFS, _) => Msg::Prefs(Prefs::from_bytes(p).ok_or(Error::BadAgentPayload(kind))?),
             (ACCOUNT, _) => Msg::Account(Account::from_bytes(p).ok_or(Error::BadAgentPayload(kind))?),
             (SLEEP, 0) => Msg::Sleep,
+            (UNPLUG, 4) => Msg::Unplug {
+                scanout: u32::from_le_bytes(p.try_into().unwrap()),
+            },
+            (UNPLUGGED, 4) => Msg::Unplugged {
+                scanout: u32::from_le_bytes(p.try_into().unwrap()),
+            },
             (SUSPENDED, 0) => Msg::Suspended,
             (PORTS, _) => Msg::Ports(Ports::from_bytes(p).ok_or(Error::BadAgentPayload(kind))?),
             (BRIDGE, _) => Msg::Bridge(Bridge::from_bytes(p).ok_or(Error::BadAgentPayload(kind))?),
             (PLACEMENTS, _) => Msg::Placements(Placement::list_from_bytes(p).ok_or(Error::BadAgentPayload(kind))?),
-            (HELLO | POWER_OFF | SET_TIME | NOTCH | POWER | SLEEP | SUSPENDED, _) => {
+            (HELLO | POWER_OFF | SET_TIME | NOTCH | POWER | SLEEP | SUSPENDED | UNPLUG | UNPLUGGED, _) => {
                 return Err(Error::BadAgentPayload(kind));
             }
             _ => return Err(Error::UnknownKind(kind)),
@@ -273,6 +293,8 @@ mod tests {
                 ..Power::default()
             }),
             Msg::Placements(vec![Placement { scanout: 2, x: -3840, y: 0 }]),
+            Msg::Unplug { scanout: 1 },
+            Msg::Unplugged { scanout: 3 },
             Msg::Notch(Notch {
                 scanout: 0,
                 x: 1312,

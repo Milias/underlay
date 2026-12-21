@@ -65,6 +65,8 @@ mod touch;
 #[cfg(target_os = "linux")]
 mod unlock;
 #[cfg(target_os = "linux")]
+mod unplugs;
+#[cfg(target_os = "linux")]
 mod usb;
 #[cfg(target_os = "linux")]
 mod xselection;

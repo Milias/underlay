@@ -149,7 +149,9 @@ impl Control {
                                 p.output_changed(state.scanout, state.enabled);
                             }
                         }
-                        displays.update(&states);
+                        for scanout in displays.update(&states) {
+                            agent.unplug(scanout);
+                        }
                     }
                     Frame::Wake => agent.set_time(),
                     Frame::Notch(n) => agent.notch(n),
