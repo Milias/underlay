@@ -685,7 +685,7 @@ final class LibraryWindow: NSObject, NSWindowDelegate {
         window.setContentSize(Layout.size)
         window.contentMinSize = Layout.minimum
         // Wherever it was left, it comes to the Space that is in front.
-        window.collectionBehavior = [.moveToActiveSpace]
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         window.delegate = self
         if !window.setFrameUsingName("Library", force: true) { window.center() }
         fitToScreen()
