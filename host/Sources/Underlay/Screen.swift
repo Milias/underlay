@@ -191,11 +191,12 @@ final class ScreenView: NSView {
 
     private func move(_ e: NSEvent) {
         if capture.on {
+            guard capture.firstHearing(e) else { return }
             // macOS can drop a cursor set while the app was coming to the
             // front, and the parked cursor never moves to ask again.
             if NSCursor.current != blank { blank.set() }
-            capture.moved(e)
-            onCapturedMotion?(e.deltaX, e.deltaY, capture.dragging(e.type, buttons: NSEvent.pressedMouseButtons))
+            let motion = capture.moved(e)
+            onCapturedMotion?(motion.dx, motion.dy, capture.dragging(e.type, buttons: NSEvent.pressedMouseButtons))
         } else if covering {
             // A drag's events come to the window it began in, wherever the
             // mouse is. So do the key window's moves, but outside every
