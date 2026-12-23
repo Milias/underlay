@@ -556,9 +556,14 @@ final class PointerCapture {
             mouse.button(code, down: down)
         }
         if trackpad {
-            // The pressure stage is the trackpad's button; a release always
-            // lets it go, in case its stage 0 never came.
-            if !down { self.trackpad?.pressure(stage: 0) }
+            // The pressure stage is the trackpad's button, and macOS may
+            // send none: the click stands in for it. One made of a tap comes
+            // once the finger has lifted, and the guest makes its own.
+            if !down {
+                self.trackpad?.pressure(stage: 0)
+            } else if self.trackpad?.active == true {
+                self.trackpad?.pressure(stage: 1)
+            }
         }
     }
 

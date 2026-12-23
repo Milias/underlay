@@ -75,6 +75,33 @@ private func contact(_ id: Int, _ x: Double) -> Contact {
     #expect(events.contains { $0.type == Evdev.abs && $0.code == Evdev.absX })
 }
 
+@Test @MainActor func inputPhysicalClickReachesTheTouchpadWithoutPressureEvents() throws {
+    var touchpad = [Proto.Event](), mouse = [Proto.Event]()
+    let pad = TrackpadInput(size: (14000, 8000)) { touchpad += $0 }
+    let capture = PointerCapture(trackpad: pad, mouse: MouseInput { mouse += $0 })
+    func click(_ type: NSEvent.EventType) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0,
+                                        windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+    }
+    var presses: [Int32] { touchpad.filter { $0.code == Evdev.btnLeft }.map(\.value) }
+    pad.enable(true)
+    pad.updateRaw([contact(1, 0.4)])
+    capture.button(try click(.leftMouseDown), down: true)
+    #expect(presses == [1])
+    pad.pressure(stage: 1)
+    pad.updateRaw([contact(1, 0.6)])
+    #expect(presses == [1])
+    capture.button(try click(.leftMouseUp), down: false)
+    #expect(presses == [1, 0])
+
+    // The guest makes its own click of a tap: macOS's must not be a second.
+    pad.updateRaw([])
+    capture.button(try click(.leftMouseDown), down: true)
+    capture.button(try click(.leftMouseUp), down: false)
+    #expect(presses == [1, 0])
+    #expect(mouse.isEmpty)
+}
+
 @Test @MainActor func inputFocusLossReleasesKeyboardAndAbsolutePointerOnce() throws {
     var keyboard = [Proto.Event](), pointer = [Proto.Event]()
     let input = InputTranslator(scanout: 2) { device, events in
