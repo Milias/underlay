@@ -2,8 +2,8 @@
 # seg6/underlay PR #5 at 76d2ad8. Bump pkgrel with every kernel revision.
 pkgname=underlay-camera
 pkgver=0.15.4
-pkgrel=2
-_kernel=7.3.8-14
+pkgrel=3
+_kernel=7.3.8-15
 pkgdesc="On-demand camera loopback for Underlay"
 arch=('aarch64')
 url="https://github.com/v4l2loopback/v4l2loopback"
