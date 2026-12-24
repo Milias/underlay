@@ -23,5 +23,7 @@ test_crate() {
 }
 test_crate krun-vmm
 test_crate krun-devices virtio::balloon::
-test_crate krun-vmm --ignored --nocapture --exact macos::vstate::tests::test_hvf_guest_ram_footprint | tee "$tmp/result"
-grep -q 'test result: ok. 1 passed' "$tmp/result"
+for test in test_hvf_guest_ram_footprint test_stopped_vcpus_let_the_vm_be_destroyed; do
+    test_crate krun-vmm --ignored --nocapture --exact "macos::vstate::tests::$test" | tee "$tmp/result"
+    grep -q 'test result: ok. 1 passed' "$tmp/result"
+done

@@ -1,0 +1,401 @@
+From 4bb59201f43eea5e09e6c27168a954c01d1109de Mon Sep 17 00:00:00 2001
+From: underlay <underlay@localhost>
+Date: Thu, 24 Dec 2026 10:41:33 +0100
+Subject: [PATCH] vmm: destroy the VM before exiting on macOS
+
+Vmm::stop left everything to _exit. macOS keeps a VM whose process is gone
+for as long as anything in the kernel refers to it, and its guest memory
+with it, owned by no process.
+
+Stop now has every vCPU leave the guest and destroy itself on its own
+thread, takes guest memory out of the VM and destroys the VM. A vCPU that
+does not stop within a second is logged; its VM still loses the memory,
+though it cannot be destroyed.
+---
+ src/devices/src/legacy/vcpu.rs |  25 +++++++-
+ src/hvf/src/lib.rs             |  20 +++++++
+ src/vmm/src/builder.rs         |   2 +
+ src/vmm/src/lib.rs             |  27 +++++++++
+ src/vmm/src/macos/vstate.rs    | 103 ++++++++++++++++++++++++++++++++-
+ 5 files changed, 174 insertions(+), 3 deletions(-)
+
+diff --git a/src/devices/src/legacy/vcpu.rs b/src/devices/src/legacy/vcpu.rs
+index a6d5a3d..55efe1d 100644
+--- a/src/devices/src/legacy/vcpu.rs
++++ b/src/devices/src/legacy/vcpu.rs
+@@ -23,6 +23,7 @@ struct PerCPUInterruptControllerState {
+     status: VcpuStatus,
+     pending_irqs: VecDeque<u32>,
+     wfe_sender: Option<Sender<u32>>,
++    stopping: bool,
+ }
+ 
+ impl PerCPUInterruptControllerState {
+@@ -49,13 +50,23 @@ impl PerCPUInterruptControllerState {
+     }
+ 
+     fn should_wait(&mut self) -> bool {
+-        if self.pending_irqs.is_empty() {
++        if self.pending_irqs.is_empty() && !self.stopping {
+             self.status = VcpuStatus::Waiting;
+             return true;
+         }
+         false
+     }
+ 
++    fn stop(&mut self) -> Result<(), hvf::Error> {
++        self.stopping = true;
++        if let (VcpuStatus::Waiting, Some(wfe_sender)) = (&self.status, &self.wfe_sender) {
++            if wfe_sender.send(self.vcpuid as u32).is_err() {
++                debug!("vCPU {} has already stopped", self.vcpuid);
++            }
++        }
++        vcpu_request_exit(self.vcpuid)
++    }
++
+     fn has_pending_irq(&self) -> bool {
+         !self.pending_irqs.is_empty()
+     }
+@@ -79,6 +90,7 @@ impl VcpuList {
+                 status: VcpuStatus::Running,
+                 pending_irqs: VecDeque::new(),
+                 wfe_sender: None,
++                stopping: false,
+             }));
+         }
+ 
+@@ -110,6 +122,17 @@ impl VcpuList {
+         assert!(vcpuid < self.cpu_count);
+         self.vcpus[vcpuid as usize].lock().unwrap().wfe_sender = Some(wfe_sender);
+     }
++
++    pub fn stop(&self) -> Result<(), hvf::Error> {
++        self.vcpus
++            .iter()
++            .try_for_each(|vcpu| vcpu.lock().unwrap().stop())
++    }
++
++    pub fn is_stopping(&self, vcpuid: u64) -> bool {
++        assert!(vcpuid < self.cpu_count);
++        self.vcpus[vcpuid as usize].lock().unwrap().stopping
++    }
+ }
+ 
+ impl Vcpus for VcpuList {
+diff --git a/src/hvf/src/lib.rs b/src/hvf/src/lib.rs
+index 2c6d5d0..aebc97e 100644
+--- a/src/hvf/src/lib.rs
++++ b/src/hvf/src/lib.rs
+@@ -124,6 +124,7 @@ pub enum Error {
+     VcpuSetSystemRegister(u16, u64),
+     VcpuSetVtimerMask,
+     VmCreate,
++    VmDestroy,
+ }
+ 
+ impl Display for Error {
+@@ -160,6 +161,7 @@ impl Display for Error {
+             ),
+             VcpuSetVtimerMask => write!(f, "Error setting HVF vCPU vtimer mask"),
+             VmCreate => write!(f, "Error creating HVF VM instance"),
++            VmDestroy => write!(f, "Error destroying HVF VM instance"),
+         }
+     }
+ }
+@@ -336,6 +338,15 @@ impl HvfVm {
+             Ok(())
+         }
+     }
++
++    pub fn destroy(&self) -> Result<(), Error> {
++        let ret = unsafe { hv_vm_destroy() };
++        if ret != HV_SUCCESS {
++            Err(Error::VmDestroy)
++        } else {
++            Ok(())
++        }
++    }
+ }
+ 
+ #[derive(Debug)]
+@@ -374,6 +385,15 @@ pub struct HvfVcpu<'a> {
+     nested_enabled: bool,
+ }
+ 
++impl Drop for HvfVcpu<'_> {
++    fn drop(&mut self) {
++        let ret = unsafe { hv_vcpu_destroy(self.vcpuid) };
++        if ret != HV_SUCCESS {
++            error!("Error destroying HVF vCPU {}: {ret:#x}", self.vcpuid);
++        }
++    }
++}
++
+ impl HvfVcpu<'_> {
+     pub fn new(mpidr: u64, nested_enabled: bool) -> Result<Self, Error> {
+         let mut vcpuid: hv_vcpu_t = 0;
+diff --git a/src/vmm/src/builder.rs b/src/vmm/src/builder.rs
+index 6d384ec..c9196b7 100644
+--- a/src/vmm/src/builder.rs
++++ b/src/vmm/src/builder.rs
+@@ -992,6 +992,8 @@ pub fn build_microvm(
+         pio_device_manager,
+         #[cfg(target_os = "macos")]
+         ram_in_blocks: payload_config.ram_in_blocks,
++        #[cfg(target_os = "macos")]
++        vcpu_list,
+     };
+ 
+     // Set raw mode for FDs that are connected to legacy serial devices.
+diff --git a/src/vmm/src/lib.rs b/src/vmm/src/lib.rs
+index cac3dcc..12406a7 100644
+--- a/src/vmm/src/lib.rs
++++ b/src/vmm/src/lib.rs
+@@ -43,12 +43,16 @@ use std::sync::atomic::{AtomicI32, Ordering};
+ use std::sync::{Arc, Mutex};
+ #[cfg(target_os = "linux")]
+ use std::time::Duration;
++#[cfg(target_os = "macos")]
++use std::time::Instant;
+ 
+ #[cfg(target_arch = "x86_64")]
+ use crate::device_manager::legacy::PortIODeviceManager;
+ use crate::device_manager::mmio::MMIODeviceManager;
+ #[cfg(target_os = "linux")]
+ use crate::vstate::VcpuEvent;
++#[cfg(target_os = "macos")]
++use crate::vstate::VCPU_STOP_TIMEOUT;
+ use crate::vstate::{Vcpu, VcpuHandle, VcpuResponse, Vm};
+ 
+ use arch::{ArchMemoryInfo, InitrdConfig};
+@@ -57,6 +61,8 @@ use crossbeam_channel::Sender;
+ #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+ use devices::fdt;
+ use devices::legacy::IrqChip;
++#[cfg(target_os = "macos")]
++use devices::legacy::VcpuList;
+ use devices::virtio::VmmExitObserver;
+ use devices::{BusDevice, DeviceType};
+ use kernel::cmdline::Cmdline as KernelCmdline;
+@@ -215,6 +221,8 @@ pub struct Vmm {
+     /// Whether guest RAM is mapped in reclaimable Hypervisor-backed blocks.
+     #[cfg(target_os = "macos")]
+     ram_in_blocks: bool,
++    #[cfg(target_os = "macos")]
++    vcpu_list: Arc<VcpuList>,
+ }
+ 
+ impl Vmm {
+@@ -372,6 +380,9 @@ impl Vmm {
+                 .on_vmm_exit();
+         }
+ 
++        #[cfg(target_os = "macos")]
++        self.destroy_vm();
++
+         // Exit from Firecracker using the provided exit code. Safe because we're terminating
+         // the process anyway.
+         unsafe {
+@@ -379,6 +390,22 @@ impl Vmm {
+         }
+     }
+ 
++    #[cfg(target_os = "macos")]
++    fn destroy_vm(&self) {
++        if let Err(e) = self.vcpu_list.stop() {
++            error!("Cannot stop the vCPUs: {e}");
++        }
++        let deadline = Instant::now() + VCPU_STOP_TIMEOUT;
++        for (index, handle) in self.vcpus_handles.iter().enumerate() {
++            if !handle.wait_until_destroyed(deadline) {
++                error!("vCPU {index} did not stop within {VCPU_STOP_TIMEOUT:?}");
++            }
++        }
++        if let Err(e) = self.vm.destroy(&self.guest_memory) {
++            error!("Cannot destroy the VM: {e}");
++        }
++    }
++
+     /// Stops with `exit_code` unless the guest's init set one, which takes precedence.
+     fn stop_guest(&mut self, exit_code: u8) {
+         let vmm_exit_code = self.exit_code.load(Ordering::SeqCst);
+diff --git a/src/vmm/src/macos/vstate.rs b/src/vmm/src/macos/vstate.rs
+index 7792f28..7a39f8d 100644
+--- a/src/vmm/src/macos/vstate.rs
++++ b/src/vmm/src/macos/vstate.rs
+@@ -13,7 +13,7 @@ use std::ops::Range;
+ use std::result;
+ use std::sync::Arc;
+ use std::thread;
+-use std::time::Duration;
++use std::time::{Duration, Instant};
+ 
+ use super::super::{FC_EXIT_CODE_GENERIC_ERROR, FC_EXIT_CODE_OK};
+ use crate::vmm_config::machine_config::CpuFeaturesTemplate;
+@@ -42,6 +42,7 @@ pub enum Error {
+     SetUserMemoryRegion(hvf::Error),
+     /// Failed to signal Vcpu.
+     SignalVcpu(utils::errno::Error),
++    UnsetUserMemoryRegion(hvf::Error),
+     /// Error doing Vcpu Init on Arm.
+     VcpuArmInit,
+     /// Error getting the Vcpu preferred target on Arm.
+@@ -58,6 +59,7 @@ pub enum Error {
+     VcpuTlsNotPresent,
+     /// Unexpected KVM_RUN exit reason
+     VcpuUnhandledKvmExit,
++    VmDestroy(hvf::Error),
+     /// Cannot configure the microvm.
+     VmSetup(hvf::Error),
+ }
+@@ -76,6 +78,8 @@ impl Display for Error {
+                 "The number of configured slots is bigger than the maximum reported by KVM"
+             ),
+             SetUserMemoryRegion(e) => write!(f, "Cannot set the memory regions: {e:?}"),
++            UnsetUserMemoryRegion(e) => write!(f, "Cannot unmap guest memory: {e}"),
++            VmDestroy(e) => write!(f, "{e}"),
+             SignalVcpu(e) => write!(f, "Failed to signal Vcpu: {e}"),
+             REGSConfiguration(e) => write!(
+                 f,
+@@ -97,6 +101,8 @@ pub type Result<T> = result::Result<T, Error>;
+ const VM_FLAGS_OVERWRITE: libc::c_int = 0x4000;
+ const VM_INHERIT_NONE: u32 = 2;
+ 
++pub const VCPU_STOP_TIMEOUT: Duration = Duration::from_secs(1);
++
+ unsafe extern "C" {
+     fn mach_task_self() -> libc::mach_port_t;
+ 
+@@ -266,6 +272,15 @@ impl Vm {
+         Ok(())
+     }
+ 
++    pub fn destroy(&self, guest_mem: &GuestMemoryMmap) -> Result<()> {
++        for region in guest_mem.iter() {
++            self.hvf_vm
++                .unmap_memory(region.start_addr().raw_value(), region.len())
++                .map_err(Error::UnsetUserMemoryRegion)?;
++        }
++        self.hvf_vm.destroy().map_err(Error::VmDestroy)
++    }
++
+     pub fn add_mapping(
+         &self,
+         reply_sender: Sender<bool>,
+@@ -560,6 +575,10 @@ impl Vcpu {
+                     debug!("vCPU {vcpuid} breakpoint");
+                     Ok(VcpuEmulation::Interrupted)
+                 }
++                VcpuExit::Canceled if self.vcpu_list.is_stopping(vcpuid) => {
++                    debug!("vCPU {vcpuid} stopping");
++                    Ok(VcpuEmulation::Stopped)
++                }
+                 VcpuExit::Canceled => {
+                     debug!("vCPU {vcpuid} canceled");
+                     Ok(VcpuEmulation::Handled)
+@@ -648,7 +667,11 @@ impl Vcpu {
+         self.vcpu_list.register(hvf_vcpuid, wfe_sender);
+ 
+         let entry_addr = if let Some(boot_receiver) = &self.boot_receiver {
+-            boot_receiver.recv().unwrap()
++            let Ok(entry_addr) = boot_receiver.recv() else {
++                debug!("vCPU {hvf_vcpuid} stopped before the guest turned it on");
++                return;
++            };
++            entry_addr
+         } else {
+             self.boot_entry_addr
+         };
+@@ -792,6 +815,16 @@ impl VcpuHandle {
+     pub fn response_receiver(&self) -> &Receiver<VcpuResponse> {
+         &self.response_receiver
+     }
++
++    pub fn wait_until_destroyed(&self, deadline: Instant) -> bool {
++        loop {
++            match self.response_receiver.recv_deadline(deadline) {
++                Ok(response) => debug!("vCPU response while stopping: {response:?}"),
++                Err(RecvTimeoutError::Disconnected) => return true,
++                Err(RecvTimeoutError::Timeout) => return false,
++            }
++        }
++    }
+ }
+ 
+ enum VcpuEmulation {
+@@ -1093,6 +1126,72 @@ mod tests {
+         }
+     }
+ 
++    #[cfg(target_arch = "aarch64")]
++    #[test]
++    #[ignore = "destroys the VM that the other tests share"]
++    fn test_stopped_vcpus_let_the_vm_be_destroyed() {
++        const BRANCH_TO_SELF: u32 = 0x1400_0000;
++        const WAIT_FOR_INTERRUPT: u32 = 0xd503_207f;
++        const BRANCH_TO_PREVIOUS: u32 = 0x17ff_ffff;
++
++        let mut memory_info = arch::ArchMemoryInfo::default();
++        let mut vm = Vm::new(&mut memory_info, false).unwrap();
++        let (gm, ram) = ram_memory(DRAM_MEM_START_EFI, 2 * MIB);
++        map_guest_ram(&gm, ram.clone(), true).unwrap();
++        let spinning = ram.start;
++        let waiting = ram.start + page_size();
++        gm.write_obj(BRANCH_TO_SELF, GuestAddress(spinning))
++            .unwrap();
++        gm.write_obj(
++            [WAIT_FOR_INTERRUPT, BRANCH_TO_PREVIOUS],
++            GuestAddress(waiting),
++        )
++        .unwrap();
++        vm.memory_init(&gm).unwrap();
++
++        let entry_addresses = [Some(spinning), Some(waiting), None];
++        let vcpu_list = Arc::new(VcpuList::new(entry_addresses.len() as u64));
++        let mut boot_senders = HashMap::new();
++        let mut vcpus = Vec::new();
++        for (index, entry_address) in entry_addresses.into_iter().enumerate() {
++            let boot_receiver = (index != 0).then(|| {
++                let (boot_sender, boot_receiver) = unbounded();
++                if let Some(entry_address) = entry_address {
++                    boot_sender.send(entry_address).unwrap();
++                }
++                boot_senders.insert(index as u64, boot_sender);
++                boot_receiver
++            });
++            vcpus.push(
++                Vcpu::new_aarch64(
++                    index as u8,
++                    memory_info.ipa_size,
++                    GuestAddress(spinning),
++                    boot_receiver,
++                    EventFd::new(utils::eventfd::EFD_NONBLOCK).unwrap(),
++                    vcpu_list.clone(),
++                    false,
++                )
++                .unwrap(),
++            );
++        }
++        vcpus[0].set_boot_senders(boot_senders);
++        let handles: Vec<VcpuHandle> = vcpus
++            .into_iter()
++            .map(|vcpu| vcpu.start_threaded().unwrap())
++            .collect();
++        thread::sleep(Duration::from_millis(200));
++
++        assert!(matches!(vm.hvf_vm().destroy(), Err(hvf::Error::VmDestroy)));
++        vcpu_list.stop().unwrap();
++        let deadline = Instant::now() + VCPU_STOP_TIMEOUT;
++        for handle in &handles {
++            assert!(handle.wait_until_destroyed(deadline));
++        }
++        vm.destroy(&gm).unwrap();
++        Vm::new(&mut memory_info, false).expect("the destroyed VM is still there");
++    }
++
+     #[test]
+     fn test_map_fresh_blocks_gives_each_block_an_object() {
+         let (gm, ram) = ram_memory(DRAM_MEM_START_EFI, 16 * MIB);
+-- 
+2.56.1
+
