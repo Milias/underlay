@@ -6,7 +6,7 @@ applied to the base listed below.
 
 | Project | Base | Patches | Applied by |
 |---|---|---|---|
-| [libkrun](#libkrun) | `stable-1.19.x` at `9624b41` (v1.19.8) | 30 | `vendor/build.sh`, with `git am` |
+| [libkrun](#libkrun) | `stable-1.19.x` at `9624b41` (v1.19.8) | 31 | `vendor/build.sh`, with `git am` |
 | [virglrenderer](#virglrenderer) | `main` at `b3a13ac` | 3 | `vendor/build.sh`, with `git am` |
 | [Mesa](#mesa-kosmickrisp) | `mesa-26.3.1` | 16 | `vendor/build.sh`, with `git apply` |
 | [Linux](#linux-kernel) | Arch Linux ARM's `linux-aarch64` 7.3.8 | 9 | `guest/kernel/PKGBUILD` |
@@ -30,6 +30,7 @@ described below.
 | `0019` Physical display size | Refreshes the EDID when a replacement display has the same resolution but different physical dimensions. |
 | `0020` Mirrored flushes | Track every pending scanout in a single descriptor and complete it once the last one is released. |
 | `0031` Monitor identity | `krun_display_set_identity` and `krun_display_mode` give a display the manufacturer, product, serial number, name, serial string and interface of a real monitor's EDID. Every timing is still generated. A changed identity makes the guest read the EDID again. |
+| `0035` 10-bit and HDR | Adds `KRUN_DISPLAY_FEATURE_SCANOUT_COLORIMETRY`. A backend that declares it has the guest offered the four 2101010 formats and told whether a blob scanout is BT.2020 with ST 2084, and a display it marks `hdr` gets a CTA-861 extension saying both in its EDID. |
 
 ### Cursor
 

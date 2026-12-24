@@ -1,0 +1,521 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: underlay <underlay@localhost>
+Date: Thu, 24 Dec 2026 14:00:28 +0100
+Subject: [PATCH] virtio-gpu: 10-bit scanouts, and HDR displays
+
+A backend that declares KRUN_DISPLAY_FEATURE_SCANOUT_COLORIMETRY makes
+the device offer VIRTIO_GPU_F_SCANOUT_COLORIMETRY. The guest then has the
+four 2101010 formats, and says in SET_SCANOUT_BLOB what was padding
+whether a blob holds BT.2020 with the ST 2084 transfer function, which
+the backend reads as krun_display_blob.colorimetry.
+
+A display the backend marks hdr in krun_display_mode gets a CTA-861
+extension with BT.2020 RGB colorimetry and HDR static metadata in its
+EDID, once the guest has negotiated the feature.
+---
+ .../krun_gtk_display/src/display_backend.rs   |   4 +
+ src/devices/src/virtio/gpu/device.rs          |   8 +-
+ src/devices/src/virtio/gpu/display.rs         |   3 +
+ src/devices/src/virtio/gpu/edid.rs            | 101 +++++++++++++++++-
+ src/devices/src/virtio/gpu/mod.rs             |   1 +
+ src/devices/src/virtio/gpu/protocol.rs        |   2 +-
+ src/devices/src/virtio/gpu/virtio_gpu.rs      |  11 ++
+ src/devices/src/virtio/gpu/worker.rs          |   6 ++
+ src/display/libkrun_display.h                 |  24 +++++
+ src/display/src/c_to_rust.rs                  |   3 +-
+ src/display/src/lib.rs                        |   9 ++
+ 11 files changed, 163 insertions(+), 9 deletions(-)
+
+diff --git a/examples/krun_gtk_display/src/display_backend.rs b/examples/krun_gtk_display/src/display_backend.rs
+index d30ffed..937f107 100644
+--- a/examples/krun_gtk_display/src/display_backend.rs
++++ b/examples/krun_gtk_display/src/display_backend.rs
+@@ -167,6 +167,10 @@ fn resource_format_into_gdk(format: ResourceFormat) -> MemoryFormat {
+         ResourceFormat::XBGR => MemoryFormat::X8b8g8r8,
+         ResourceFormat::ABGR => MemoryFormat::A8b8g8r8,
+         ResourceFormat::RGBX => MemoryFormat::R8g8b8x8,
++        ResourceFormat::RGBA1010102
++        | ResourceFormat::BGRA1010102
++        | ResourceFormat::BGRX1010102
++        | ResourceFormat::RGBX1010102 => unimplemented!("10-bit scanouts"),
+     }
+ }
+ 
+diff --git a/src/devices/src/virtio/gpu/device.rs b/src/devices/src/virtio/gpu/device.rs
+index 9b60345..575d1c1 100644
+--- a/src/devices/src/virtio/gpu/device.rs
++++ b/src/devices/src/virtio/gpu/device.rs
+@@ -17,7 +17,7 @@ use super::defs::uapi::virtio_gpu_config;
+ use super::worker::Worker;
+ use crate::virtio::display::DisplayInfo;
+ use crate::virtio::InterruptTransport;
+-use krun_display::DisplayBackend;
++use krun_display::{DisplayBackend, DisplayFeatures};
+ #[cfg(target_os = "macos")]
+ use utils::worker_message::WorkerMessage;
+ 
+@@ -59,8 +59,11 @@ impl Gpu {
+         display_backend: DisplayBackend<'static>,
+         #[cfg(target_os = "macos")] map_sender: Sender<WorkerMessage>,
+     ) -> super::Result<Gpu> {
++        let colorimetry = DisplayFeatures::from_bits_retain(display_backend.features)
++            .contains(DisplayFeatures::SCANOUT_COLORIMETRY);
+         Ok(Gpu {
+-            avail_features: AVAIL_FEATURES,
++            avail_features: AVAIL_FEATURES
++                | (u64::from(colorimetry) << uapi::VIRTIO_GPU_F_SCANOUT_COLORIMETRY),
+             acked_features: 0,
+             device_state: DeviceState::Inactive,
+             shm_region: None,
+@@ -241,6 +244,7 @@ impl VirtioDevice for Gpu {
+             self.displays.clone(),
+             self.display_backend,
+             self.events.clone(),
++            self.acked_features & (1 << uapi::VIRTIO_GPU_F_SCANOUT_COLORIMETRY) != 0,
+         );
+         worker.run();
+ 
+diff --git a/src/devices/src/virtio/gpu/display.rs b/src/devices/src/virtio/gpu/display.rs
+index e5fef30..eae7087 100644
+--- a/src/devices/src/virtio/gpu/display.rs
++++ b/src/devices/src/virtio/gpu/display.rs
+@@ -35,6 +35,8 @@ pub struct EdidParams {
+     pub refresh_rate: u32,
+     pub physical_size: PhysicalSize,
+     pub identity: Option<EdidIdentity>,
++    /// Whether the display takes BT.2020 and SMPTE ST 2084.
++    pub hdr: bool,
+ }
+ 
+ /// The base block of a real monitor's EDID. The generated EDID takes the monitor's identity from
+@@ -48,6 +50,7 @@ impl Default for EdidParams {
+             refresh_rate: 60,
+             physical_size: PhysicalSize::Dpi(300),
+             identity: None,
++            hdr: false,
+         }
+     }
+ }
+diff --git a/src/devices/src/virtio/gpu/edid.rs b/src/devices/src/virtio/gpu/edid.rs
+index 00b5379..0442281 100644
+--- a/src/devices/src/virtio/gpu/edid.rs
++++ b/src/devices/src/virtio/gpu/edid.rs
+@@ -32,6 +32,16 @@ const DESCRIPTOR_TEXT_LENGTH: usize = 13;
+ const NAME_TAG: u8 = 0xFC;
+ const SERIAL_STRING_TAG: u8 = 0xFF;
+ const DEFAULT_NAME: &[u8; DESCRIPTOR_TEXT_LENGTH] = b"krun-display\n";
++const CTA_EXTENSION_TAG: u8 = 0x02;
++const CTA_REVISION: u8 = 3;
++const CTA_DATA_START: usize = 4;
++const CTA_EXTENDED_DATA_BLOCK: u8 = 7 << 5;
++const COLORIMETRY_TAG: u8 = 0x05;
++const COLORIMETRY_BT2020_RGB: u8 = 1 << 7;
++const HDR_STATIC_METADATA_TAG: u8 = 0x06;
++const EOTF_TRADITIONAL_SDR: u8 = 1 << 0;
++const EOTF_SMPTE_ST2084: u8 = 1 << 2;
++const STATIC_METADATA_TYPE_1: u8 = 1 << 0;
+ 
+ impl EdidIdentity {
+     /// The text of the display descriptor with `tag`, if the monitor has one.
+@@ -57,6 +67,7 @@ pub struct EdidInfo {
+     width_millimeters: u16,
+     height_millimeters: u16,
+     identity: Option<EdidIdentity>,
++    hdr: bool,
+ }
+ 
+ impl EdidInfo {
+@@ -85,6 +96,7 @@ impl EdidInfo {
+             width_millimeters,
+             height_millimeters,
+             identity: params.identity,
++            hdr: params.hdr,
+         }
+     }
+ 
+@@ -128,11 +140,12 @@ impl EdidInfo {
+         let in_displayid = (1..=1 << 24).contains(&clock)
+             && (1..=1 << 16).contains(&self.width)
+             && (1..=1 << 16).contains(&self.height);
+-        let extensions = if !in_base_block && in_displayid { 1 } else { 0 };
++        let displayid = !in_base_block && in_displayid;
++        let extensions = usize::from(displayid) + usize::from(self.hdr);
+ 
+         let mut edid_box: Box<[u8]> =
+             vec![0; (1 + extensions) * EDID_DATA_LENGTH].into_boxed_slice();
+-        let (edid, extension) = edid_box.split_at_mut(EDID_DATA_LENGTH);
++        let (edid, extension_blocks) = edid_box.split_at_mut(EDID_DATA_LENGTH);
+ 
+         populate_header(edid, self.identity.as_ref());
+         populate_edid_version(edid);
+@@ -162,9 +175,14 @@ impl EdidInfo {
+         edid[126] = extensions as u8;
+         calculate_checksum(edid);
+ 
+-        if extensions == 1 {
+-            populate_displayid(extension, &self);
+-            calculate_checksum(extension);
++        let mut blocks = extension_blocks.chunks_exact_mut(EDID_DATA_LENGTH);
++        if let Some(block) = displayid.then(|| blocks.next()).flatten() {
++            populate_displayid(block, &self);
++            calculate_checksum(block);
++        }
++        if let Some(block) = blocks.next() {
++            populate_cta(block);
++            calculate_checksum(block);
+         }
+ 
+         edid_box
+@@ -291,6 +309,29 @@ fn populate_displayid(extension: &mut [u8], info: &EdidInfo) {
+     section[end] = sum.wrapping_neg();
+ }
+ 
++// A CTA-861 extension block saying that the display takes BT.2020 RGB and, with
++// static metadata type 1, the SMPTE ST 2084 transfer function. It names no
++// luminances: the guest's brightness is relative to the host's SDR white.
++fn populate_cta(extension: &mut [u8]) {
++    let data_blocks: [&[u8]; 2] = [
++        &[COLORIMETRY_TAG, COLORIMETRY_BT2020_RGB, 0],
++        &[
++            HDR_STATIC_METADATA_TAG,
++            EOTF_TRADITIONAL_SDR | EOTF_SMPTE_ST2084,
++            STATIC_METADATA_TYPE_1,
++        ],
++    ];
++    let mut end = CTA_DATA_START;
++    for data in data_blocks {
++        extension[end] = CTA_EXTENDED_DATA_BLOCK | data.len() as u8;
++        extension[end + 1..end + 1 + data.len()].copy_from_slice(data);
++        end += 1 + data.len();
++    }
++    extension[0] = CTA_EXTENSION_TAG;
++    extension[1] = CTA_REVISION;
++    extension[2] = end as u8;
++}
++
+ // The EDID header. This is defined by the EDID spec.
+ fn populate_header(edid: &mut [u8], identity: Option<&EdidIdentity>) {
+     edid[0] = 0x00;
+@@ -509,6 +550,56 @@ mod tests {
+         assert_eq!(edid[93], 0, "no serial string descriptor");
+     }
+ 
++    /// The CTA-861 extension's extended data blocks as (tag, payload), or None without one.
++    fn cta_data_blocks(edid: &[u8]) -> Option<Vec<(u8, &[u8])>> {
++        let cta = edid
++            .chunks_exact(EDID_DATA_LENGTH)
++            .skip(1)
++            .find(|block| block[0] == 0x02)?;
++        let mut data = &cta[4..usize::from(cta[2])];
++        let mut blocks = Vec::new();
++        while let Some((&header, rest)) = data.split_first() {
++            assert_eq!(header >> 5, 7, "an extended data block");
++            let (block, rest) = rest.split_at(usize::from(header & 0x1F));
++            blocks.push((block[0], &block[1..]));
++            data = rest;
++        }
++        Some(blocks)
++    }
++
++    #[test]
++    fn only_an_hdr_display_offers_bt2020_and_pq() {
++        // A mode the base block holds, and one that needs DisplayID beside CTA.
++        for refresh_rate in [60, 120] {
++            let sdr_params = EdidParams {
++                refresh_rate,
++                ..EdidParams::default()
++            };
++            let hdr_params = EdidParams {
++                hdr: true,
++                ..sdr_params
++            };
++            let sdr = EdidInfo::new(3840, 2160, &sdr_params).bytes();
++            let hdr = EdidInfo::new(3840, 2160, &hdr_params).bytes();
++
++            assert_eq!(cta_data_blocks(&sdr), None);
++            let blocks = cta_data_blocks(&hdr).expect("a CTA extension");
++            let payload = |tag| blocks.iter().find(|b| b.0 == tag).expect("a data block").1;
++            assert_eq!(payload(0x05)[0], 0x80, "BT.2020 RGB");
++            assert_eq!(payload(0x06)[0] & 0x04, 0x04, "SMPTE ST 2084");
++            assert_eq!(payload(0x06)[1] & 0x01, 0x01, "static metadata type 1");
++
++            assert_eq!(hdr.len(), sdr.len() + EDID_DATA_LENGTH);
++            assert_eq!(usize::from(hdr[126]), hdr.len() / EDID_DATA_LENGTH - 1);
++            assert_eq!(hdr[..126], sdr[..126], "the same modes and identity");
++            assert_eq!(hdr[128..sdr.len()], sdr[128..], "the same DisplayID");
++            for block in hdr.chunks(EDID_DATA_LENGTH) {
++                let sum = block.iter().fold(0u8, |a, &b| a.wrapping_add(b));
++                assert_eq!(sum, 0, "checksum at {refresh_rate} Hz");
++            }
++        }
++    }
++
+     #[test]
+     fn modes_beyond_the_base_block() {
+         for (width, height, refresh_rate) in [
+diff --git a/src/devices/src/virtio/gpu/mod.rs b/src/devices/src/virtio/gpu/mod.rs
+index 02b976d..77e0926 100644
+--- a/src/devices/src/virtio/gpu/mod.rs
++++ b/src/devices/src/virtio/gpu/mod.rs
+@@ -28,6 +28,7 @@ mod defs {
+         pub const VIRTIO_GPU_F_RESOURCE_BLOB: u32 = 3;
+         pub const VIRTIO_GPU_F_CONTEXT_INIT: u32 = 4;
+         pub const VIRTIO_GPU_F_BLOB_ALIGNMENT: u32 = 5;
++        pub const VIRTIO_GPU_F_SCANOUT_COLORIMETRY: u32 = 23;
+         /* The following capabilities are not upstreamed. */
+         pub const VIRTIO_GPU_F_CREATE_GUEST_HANDLE: u32 = 6;
+ 
+diff --git a/src/devices/src/virtio/gpu/protocol.rs b/src/devices/src/virtio/gpu/protocol.rs
+index 6c69d4b..d4de22e 100644
+--- a/src/devices/src/virtio/gpu/protocol.rs
++++ b/src/devices/src/virtio/gpu/protocol.rs
+@@ -545,7 +545,7 @@ pub struct virtio_gpu_set_scanout_blob {
+     pub width: u32,
+     pub height: u32,
+     pub format: u32,
+-    pub padding: u32,
++    pub colorimetry: u32,
+     pub strides: [u32; 4],
+     pub offsets: [u32; 4],
+ }
+diff --git a/src/devices/src/virtio/gpu/virtio_gpu.rs b/src/devices/src/virtio/gpu/virtio_gpu.rs
+index 4fbc89b..cd0218c 100644
+--- a/src/devices/src/virtio/gpu/virtio_gpu.rs
++++ b/src/devices/src/virtio/gpu/virtio_gpu.rs
+@@ -163,6 +163,7 @@ pub struct VirtioGpuScanout {
+ struct BlobPlane {
+     /// virtio-gpu format code, to tell a page flip from a mode change.
+     format: u32,
++    colorimetry: u32,
+     stride: u32,
+     offset: u32,
+ }
+@@ -180,6 +181,8 @@ pub struct VirtioGpu {
+     blob_presented: BTreeSet<u32>,
+     /// All scanouts still waiting on the current flush.
+     pending_present: u32,
++    /// The guest negotiated VIRTIO_GPU_F_SCANOUT_COLORIMETRY.
++    scanout_colorimetry: bool,
+ }
+ 
+ impl VirtioGpu {
+@@ -345,6 +348,7 @@ impl VirtioGpu {
+         export_table: Option<ExportTable>,
+         displays: Box<[DisplayInfo]>,
+         display_backend: DisplayBackend,
++        scanout_colorimetry: bool,
+     ) -> Self {
+         let fence_state = Arc::new(Mutex::new(Default::default()));
+ 
+@@ -383,6 +387,7 @@ impl VirtioGpu {
+             display_backend,
+             blob_presented: BTreeSet::new(),
+             pending_present: 0,
++            scanout_colorimetry,
+             #[cfg(target_os = "macos")]
+             map_sender,
+         }
+@@ -551,6 +556,7 @@ impl VirtioGpu {
+         width: u32,
+         height: u32,
+         format: u32,
++        colorimetry: u32,
+         stride: u32,
+         offset: u32,
+     ) -> VirtioGpuResult {
+@@ -619,6 +625,7 @@ impl VirtioGpu {
+             height,
+             blob: Some(BlobPlane {
+                 format: format_code,
++                colorimetry,
+                 stride,
+                 offset,
+             }),
+@@ -652,6 +659,7 @@ impl VirtioGpu {
+             offset: plane.offset,
+             host_ptr: host_ptr as *mut c_void,
+             size,
++            colorimetry: plane.colorimetry,
+         };
+         let pending = self
+             .display_backend
+@@ -915,6 +923,9 @@ impl VirtioGpu {
+                     changed |= identity != params.identity;
+                     params.identity = identity;
+                 }
++                let hdr = mode.hdr != 0 && self.scanout_colorimetry;
++                changed |= hdr != params.hdr;
++                params.hdr = hdr;
+             }
+             log::debug!("display {id}: enabled {enabled}, {}x{}", d.width, d.height);
+         }
+diff --git a/src/devices/src/virtio/gpu/worker.rs b/src/devices/src/virtio/gpu/worker.rs
+index 950a7f7..a34fee7 100644
+--- a/src/devices/src/virtio/gpu/worker.rs
++++ b/src/devices/src/virtio/gpu/worker.rs
+@@ -63,6 +63,8 @@ pub struct Worker {
+     display_backend: DisplayBackend<'static>,
+     events: Arc<AtomicU32>,
+     presents: Presents<PresentDescriptor>,
++    /// The guest negotiated VIRTIO_GPU_F_SCANOUT_COLORIMETRY.
++    scanout_colorimetry: bool,
+ }
+ 
+ /// VIRTIO_GPU_EVENT_DISPLAY: the guest should ask for the displays again.
+@@ -83,6 +85,7 @@ impl Worker {
+         displays: Box<[DisplayInfo]>,
+         display_backend: DisplayBackend<'static>,
+         events: Arc<AtomicU32>,
++        scanout_colorimetry: bool,
+     ) -> Self {
+         // Clone the eventfd so we have our own file description, then set it to blocking mode.
+         let control_evt = control_q.event.try_clone().unwrap();
+@@ -111,6 +114,7 @@ impl Worker {
+             display_backend,
+             events,
+             presents: Presents::new(),
++            scanout_colorimetry,
+         }
+     }
+ 
+@@ -133,6 +137,7 @@ impl Worker {
+             self.export_table.take(),
+             self.displays.clone(),
+             self.display_backend,
++            self.scanout_colorimetry,
+         );
+ 
+         // With hotplug, the backend says which displays are connected before the guest first
+@@ -452,6 +457,7 @@ impl Worker {
+                 info.width,
+                 info.height,
+                 info.format,
++                info.colorimetry,
+                 info.strides[0],
+                 info.offsets[0],
+             ),
+diff --git a/src/display/libkrun_display.h b/src/display/libkrun_display.h
+index 053465b..3cc947a 100644
+--- a/src/display/libkrun_display.h
++++ b/src/display/libkrun_display.h
+@@ -31,6 +31,19 @@ extern "C" {
+ #define KRUN_DISPLAY_FORMAT_A8B8G8R8_UNORM 121
+ // Same as VIRTIO_GPU_PIXEL_FORMAT_R8G8B8X8_UNORM
+ #define KRUN_DISPLAY_FORMAT_R8G8B8X8_UNORM 134
++// Same as VIRTIO_GPU_FORMAT_R10G10B10A2_UNORM
++#define KRUN_DISPLAY_FORMAT_R10G10B10A2_UNORM 8
++// Same as VIRTIO_GPU_FORMAT_B10G10R10A2_UNORM
++#define KRUN_DISPLAY_FORMAT_B10G10R10A2_UNORM 131
++// Same as VIRTIO_GPU_FORMAT_B10G10R10X2_UNORM
++#define KRUN_DISPLAY_FORMAT_B10G10R10X2_UNORM 233
++// Same as VIRTIO_GPU_FORMAT_R10G10B10X2_UNORM
++#define KRUN_DISPLAY_FORMAT_R10G10B10X2_UNORM 308
++
++// Same as VIRTIO_GPU_COLORIMETRY_SRGB
++#define KRUN_DISPLAY_COLORIMETRY_SRGB 0
++// Same as VIRTIO_GPU_COLORIMETRY_BT2020_PQ: BT.2020 primaries with the ST 2084 transfer function
++#define KRUN_DISPLAY_COLORIMETRY_BT2020_PQ 1
+ 
+ /**
+  * Indicates support for basic framebuffer operations.
+@@ -72,6 +85,13 @@ extern "C" {
+  */
+ #define KRUN_DISPLAY_PRESENT_PENDING 1
+ 
++/**
++ * Indicates that the implementation takes the 10-bit formats and reads
++ * `krun_display_blob.colorimetry`. The guest is then offered both, and HDR on the
++ * displays that `krun_display_mode.hdr` marks.
++ */
++#define KRUN_DISPLAY_FEATURE_SCANOUT_COLORIMETRY 32
++
+ /**
+  * Indicates that the implementation shows the guest's cursor plane itself, as a cursor of the
+  * host's. Without it the guest's cursor commands are accepted and nothing is shown.
+@@ -211,6 +231,7 @@ typedef int32_t (*krun_display_present_frame_fn)(void *instance, uint32_t scanou
+  * "offset"      - Byte offset of the first pixel from `host_ptr`.
+  * "stride"      - Bytes between the starts of two rows.
+  * "width", "height", "format" - The scanout's size and pixel format (KRUN_DISPLAY_FORMAT_*).
++ * "colorimetry" - What the pixels mean (KRUN_DISPLAY_COLORIMETRY_*).
+  */
+ struct krun_display_blob {
+     uint32_t resource_id;
+@@ -221,6 +242,7 @@ struct krun_display_blob {
+     uint32_t offset;
+     void *host_ptr;
+     uint64_t size;
++    uint32_t colorimetry;
+ };
+ 
+ /**
+@@ -255,6 +277,7 @@ typedef int32_t (*krun_display_release_blob_fn)(void *instance, uint32_t resourc
+  *                        manufacturer, product, serial number, manufacture date, name, serial
+  *                        string and video input definition (the interface) the guest is shown.
+  *                        Zero keeps the current identity.
++ * "hdr"                - Non-zero when the display can show more than its SDR white.
+  */
+ struct krun_display_mode {
+     uint32_t enabled;
+@@ -265,6 +288,7 @@ struct krun_display_mode {
+     uint16_t height_mm;
+     uint32_t has_identity;
+     uint8_t identity[128];
++    uint32_t hdr;
+ };
+ 
+ /**
+diff --git a/src/display/src/c_to_rust.rs b/src/display/src/c_to_rust.rs
+index ad51f64..5d6c806 100644
+--- a/src/display/src/c_to_rust.rs
++++ b/src/display/src/c_to_rust.rs
+@@ -235,6 +235,7 @@ impl DisplayBackendBasicFramebuffer for DisplayBackendInstance {
+             height_mm: 0,
+             has_identity: 0,
+             identity: [0; 128],
++            hdr: 0,
+         };
+         into_rust_result! {
+             method_call!{ self.query_display(display_id, &raw mut mode) }
+@@ -339,7 +340,7 @@ impl DisplayBackend<'_> {
+                     error!("Missing required methods for CURSOR");
+                     return false;
+                 }
+-            } else {
++            } else if !feature.contains(DisplayFeatures::SCANOUT_COLORIMETRY) {
+                 warn!("Unknown display features ({feature:x}) will be ignored")
+             }
+         }
+diff --git a/src/display/src/lib.rs b/src/display/src/lib.rs
+index 17dcfb9..e90bf75 100644
+--- a/src/display/src/lib.rs
++++ b/src/display/src/lib.rs
+@@ -24,6 +24,7 @@ bitflags! {
+         const HOTPLUG = header::KRUN_DISPLAY_FEATURE_HOTPLUG as u64;
+         const PRESENT_FENCE = header::KRUN_DISPLAY_FEATURE_PRESENT_FENCE as u64;
+         const CURSOR = header::KRUN_DISPLAY_FEATURE_CURSOR as u64;
++        const SCANOUT_COLORIMETRY = header::KRUN_DISPLAY_FEATURE_SCANOUT_COLORIMETRY as u64;
+     }
+ }
+ 
+@@ -55,6 +56,10 @@ pub enum ResourceFormat {
+     XBGR = header::KRUN_DISPLAY_FORMAT_X8B8G8R8_UNORM,
+     ABGR = header::KRUN_DISPLAY_FORMAT_A8B8G8R8_UNORM,
+     RGBX = header::KRUN_DISPLAY_FORMAT_R8G8B8X8_UNORM,
++    RGBA1010102 = header::KRUN_DISPLAY_FORMAT_R10G10B10A2_UNORM,
++    BGRA1010102 = header::KRUN_DISPLAY_FORMAT_B10G10R10A2_UNORM,
++    BGRX1010102 = header::KRUN_DISPLAY_FORMAT_B10G10R10X2_UNORM,
++    RGBX1010102 = header::KRUN_DISPLAY_FORMAT_R10G10B10X2_UNORM,
+ }
+ 
+ impl ResourceFormat {
+@@ -74,6 +79,10 @@ impl TryFrom<u32> for ResourceFormat {
+             header::KRUN_DISPLAY_FORMAT_X8B8G8R8_UNORM => Ok(Self::XBGR),
+             header::KRUN_DISPLAY_FORMAT_A8B8G8R8_UNORM => Ok(Self::ABGR),
+             header::KRUN_DISPLAY_FORMAT_R8G8B8X8_UNORM => Ok(Self::RGBX),
++            header::KRUN_DISPLAY_FORMAT_R10G10B10A2_UNORM => Ok(Self::RGBA1010102),
++            header::KRUN_DISPLAY_FORMAT_B10G10R10A2_UNORM => Ok(Self::BGRA1010102),
++            header::KRUN_DISPLAY_FORMAT_B10G10R10X2_UNORM => Ok(Self::BGRX1010102),
++            header::KRUN_DISPLAY_FORMAT_R10G10B10X2_UNORM => Ok(Self::RGBX1010102),
+             _ => Err(()),
+         }
+     }
