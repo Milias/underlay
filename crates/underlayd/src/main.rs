@@ -61,12 +61,13 @@ struct Args {
     /// Expose EL2 to Linux for KVM on supported Apple Silicon.
     #[arg(long)]
     nested: bool,
-    /// Displays, as WIDTHxHEIGHT[@HZ][/WIDTHxHEIGHT mm][,edid=HEX][,off],
+    /// Displays, as WIDTHxHEIGHT[@HZ][/WIDTHxHEIGHT mm][,edid=HEX][,hdr][,off],
     /// one scanout each in order. The app turns them on and off as screens
     /// come and go; ",off" starts one disconnected. The size in millimetres
     /// goes into the display's EDID, from which the guest's desktops choose
     /// a scale. ",edid" is the 128 bytes of the monitor's EDID in hex, whose
-    /// identity the guest is shown in place of a generic one.
+    /// identity the guest is shown in place of a generic one. ",hdr" says the
+    /// Mac's screen can show more than its SDR white.
     #[arg(long = "display", default_value = "2560x1440@120")]
     displays: Vec<DisplayMode>,
     /// Gives the guest a multitouch touchpad of this surface, WIDTHxHEIGHT
@@ -174,13 +175,14 @@ struct DisplayMode {
     /// Physical size in millimetres; (0, 0) for unknown.
     mm: (u16, u16),
     edid: Option<EdidBase>,
+    hdr: bool,
     on: bool,
 }
 
 impl std::str::FromStr for DisplayMode {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, String> {
-        let bad = || format!("{s:?} is not WIDTHxHEIGHT[@HZ][/WIDTHxHEIGHT][,edid=HEX][,off]");
+        let bad = || format!("{s:?} is not WIDTHxHEIGHT[@HZ][/WIDTHxHEIGHT][,edid=HEX][,hdr][,off]");
         let mut parts = s.split(',');
         let mode = parts.next().unwrap_or_default();
         let (mode, mm) = match mode.split_once('/') {
@@ -200,11 +202,13 @@ impl std::str::FromStr for DisplayMode {
             hz: p(hz)?,
             mm,
             edid: None,
+            hdr: false,
             on: true,
         };
         for option in parts {
             match option.split_once('=') {
                 None if option == "off" => d.on = false,
+                None if option == "hdr" => d.hdr = true,
                 Some(("edid", hex)) => d.edid = Some(parse_edid(hex).ok_or_else(bad)?),
                 _ => return Err(bad()),
             }
@@ -367,6 +371,7 @@ fn main() -> Result<()> {
             refresh_hz: d.hz,
             width_mm: d.mm.0,
             height_mm: d.mm.1,
+            hdr: d.hdr,
             edid: d.edid,
         })
         .collect();
@@ -603,8 +608,9 @@ mod display_mode_tests {
     #[test]
     fn a_display_carries_its_size_and_monitor() {
         let hex = "00ffffffffffff00".to_owned() + &"ab".repeat(EDID_BASE_LEN - 8);
-        let d: DisplayMode = format!("3840x2160@60/697x392,edid={hex},off").parse().unwrap();
+        let d: DisplayMode = format!("3840x2160@60/697x392,edid={hex},hdr,off").parse().unwrap();
         assert_eq!((d.width, d.height, d.hz, d.mm, d.on), (3840, 2160, 60, (697, 392), false));
+        assert!(d.hdr);
         let edid = d.edid.unwrap();
         assert_eq!(edid[..8], [0, 255, 255, 255, 255, 255, 255, 0]);
         assert_eq!(edid[EDID_BASE_LEN - 1], 0xab);
@@ -613,7 +619,7 @@ mod display_mode_tests {
     #[test]
     fn a_display_without_options_is_on_and_anonymous() {
         let d: DisplayMode = "2560x1440@120".parse().unwrap();
-        assert!(d.on && d.edid.is_none() && d.mm == (0, 0));
+        assert!(d.on && !d.hdr && d.edid.is_none() && d.mm == (0, 0));
     }
 
     #[test]

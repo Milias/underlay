@@ -1,14 +1,15 @@
 //! libkrun display backend: guest scanouts land in IOSurfaces the app shows.
 //!
 //! Each scanout has a ring of IOSurfaces. A blob scanout (the guest's
-//! compositor rendering through Venus) is copied into a free one by a GPU
-//! blit straight from the guest's memory; a plain 2D scanout (the console
-//! before the compositor starts) is written by libkrun into a locked one.
+//! compositor rendering through Venus) is copied into a free one of 10-bit
+//! surfaces by the GPU, straight from the guest's memory; a plain 2D scanout
+//! (the console before the compositor starts) is written by libkrun into a
+//! locked 8-bit one.
 //! Either way the app is then told which surface is newest, over the
 //! display channel.
 
 use crate::krun::{self, krun_display_blob, krun_display_mode, krun_rect};
-use crate::mach::{Frame, Sink};
+use crate::mach::{Frame, Sink, Surfaces};
 use crate::pacing::{self, Presents, now_ns};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -29,7 +30,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::ptr::NonNull;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use underlay_proto::display::{CURSOR_MAX, RING};
+use underlay_proto::display::{CURSOR_MAX, Colorimetry, RING};
 use underlay_proto::{DisplayState, EDID_BASE_LEN};
 
 /// A connected display whose size or monitor changes is a different monitor
@@ -54,7 +55,8 @@ impl Port {
 
     /// Takes the app's change; true when it unplugs a connected display.
     fn change(&mut self, next: DisplayState, witness: UnplugWitness) -> bool {
-        let replaced = (self.mode.width, self.mode.height, self.mode.edid) != (next.width, next.height, next.edid);
+        let monitor = |mode: &DisplayState| (mode.width, mode.height, mode.hdr, mode.edid);
+        let replaced = monitor(&self.mode) != monitor(&next);
         let witnessed = self.configured || witness == UnplugWitness::Agent;
         if next.enabled && self.replug.is_some() {
             self.replug = Some(next);
@@ -203,17 +205,20 @@ impl Displays {
             height_mm: s.height_mm,
             has_identity: s.edid.is_some() as u32,
             identity: s.edid.unwrap_or([0; EDID_BASE_LEN]),
+            hdr: s.hdr as u32,
         })
     }
 }
 
 type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
 
-/// 'BGRA', the layout of the surfaces the app shows.
+/// 'BGRA', the layout of the console's surfaces.
 const PIXEL_FORMAT_BGRA: i32 = 0x42475241;
-/// Copies a region of a scanout in another channel order into a surface:
-/// texture reads and writes put the channels in each one's own order. A
-/// scanout has no alpha, so the copy is opaque.
+/// 'l10r', the layout of the desktop's surfaces.
+const PIXEL_FORMAT_L10R: i32 = 0x6c313072;
+/// Copies a region of a scanout in another depth or channel order into a
+/// surface: texture reads and writes put the channels in each one's own
+/// format. A scanout has no alpha, so the copy is opaque.
 const CONVERT: &str = "#include <metal_stdlib>
 using namespace metal;
 kernel void convert(texture2d<float, access::read> src [[texture(0)]],
@@ -229,6 +234,19 @@ const CONSOLE_SURFACE_WAIT: Duration = Duration::from_millis(12);
 /// damage into the next frame, so give each busy ring just one retry.
 const BLOB_SURFACE_WAIT: Duration = Duration::from_micros(500);
 const ROW_ALIGN: usize = 64;
+
+/// What a generation of surfaces holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Layout {
+    format: MTLPixelFormat,
+    colorimetry: Colorimetry,
+}
+
+const CONSOLE: Layout = Layout { format: MTLPixelFormat::BGRA8Unorm, colorimetry: Colorimetry::Srgb };
+
+fn desktop(colorimetry: Colorimetry) -> Layout {
+    Layout { format: MTLPixelFormat::BGR10A2Unorm, colorimetry }
+}
 
 struct Slot {
     surface: CFRetained<IOSurfaceRef>,
@@ -332,6 +350,10 @@ struct Scanout {
     width: u32,
     height: u32,
     generation: u32,
+    /// Of the frames the guest says it scans out.
+    format: MTLPixelFormat,
+    /// Of `ring`, which the first frame makes.
+    layout: Option<Layout>,
     ring: Vec<Slot>,
     /// Surface of the last frame sent, which the app may not have picked up yet.
     last: Option<usize>,
@@ -348,8 +370,6 @@ struct Scanout {
     dropped_damage: Option<Region>,
     /// What changed in frames the app was not told of.
     unsent: Option<Region>,
-    /// 2D frames come in RGBA order, to be put in the surfaces' BGRA.
-    rgba: bool,
 }
 
 impl Scanout {
@@ -400,11 +420,12 @@ pub struct Display {
     /// Textures over guest memory, by virtio-gpu resource id.
     blobs: HashMap<u32, (krun_display_blob, Texture)>,
     generation: u32,
-    /// Built when a scanout first comes in RGBA order.
+    /// Built when a scanout first comes in another format than its surfaces'.
     convert: Option<Retained<ProtocolObject<dyn MTLComputePipelineState>>>,
 }
 
-fn new_surface(width: u32, height: u32) -> Option<CFRetained<IOSurfaceRef>> {
+fn new_surface(width: u32, height: u32, format: MTLPixelFormat) -> Option<CFRetained<IOSurfaceRef>> {
+    let fourcc = if format == MTLPixelFormat::BGRA8Unorm { PIXEL_FORMAT_BGRA } else { PIXEL_FORMAT_L10R };
     let row = (width as usize * 4).next_multiple_of(ROW_ALIGN);
     let num = |v: i64| CFNumber::new_i64(v);
     // SAFETY: the IOSurface keys are valid CFString statics.
@@ -422,7 +443,7 @@ fn new_surface(width: u32, height: u32) -> Option<CFRetained<IOSurfaceRef>> {
         num(height as i64),
         num(4),
         num(row as i64),
-        num(PIXEL_FORMAT_BGRA as i64),
+        num(fourcc as i64),
     ];
     let values: Vec<&CFType> = values.iter().map(|v| v.as_ref()).collect();
     let dict = CFDictionary::from_slices(&keys, &values);
@@ -434,6 +455,12 @@ fn guest_format(format: u32) -> Option<MTLPixelFormat> {
     match format {
         krun::DISPLAY_FORMAT_B8G8R8A8_UNORM | krun::DISPLAY_FORMAT_B8G8R8X8_UNORM => Some(MTLPixelFormat::BGRA8Unorm),
         krun::DISPLAY_FORMAT_R8G8B8A8_UNORM | krun::DISPLAY_FORMAT_R8G8B8X8_UNORM => Some(MTLPixelFormat::RGBA8Unorm),
+        krun::DISPLAY_FORMAT_B10G10R10A2_UNORM | krun::DISPLAY_FORMAT_B10G10R10X2_UNORM => {
+            Some(MTLPixelFormat::BGR10A2Unorm)
+        }
+        krun::DISPLAY_FORMAT_R10G10B10A2_UNORM | krun::DISPLAY_FORMAT_R10G10B10X2_UNORM => {
+            Some(MTLPixelFormat::RGB10A2Unorm)
+        }
         _ => None,
     }
 }
@@ -491,7 +518,7 @@ impl Display {
                 self.device.newComputePipelineStateWithFunction_error(&f)
             });
         let c = built.map_err(|e| {
-            log::error!("RGBA scanouts unsupported: {e}");
+            log::error!("scanout conversion unsupported: {e}");
             krun::DISPLAY_ERR_INTERNAL
         })?;
         self.convert = Some(c.clone());
@@ -506,25 +533,60 @@ impl Display {
     }
 
     fn configure(&mut self, id: u32, width: u32, height: u32, format: u32) -> Result<(), i32> {
-        let Some(pixel_format) = guest_format(format).filter(|_| width != 0 && height != 0) else {
+        let Some(format) = guest_format(format).filter(|_| width != 0 && height != 0) else {
             log::warn!("scanout {id}: unsupported {width}x{height} format {format}");
             return Err(krun::DISPLAY_ERR_INVALID_PARAM);
         };
-        let rgba = pixel_format == MTLPixelFormat::RGBA8Unorm;
         if let Ok(s) = self.scanout(id)
             && s.width == width
             && s.height == height
         {
-            if s.rgba != rgba {
+            if s.format != format {
                 s.dropped_damage = Some(Region::full(width, height));
-                s.rgba = rgba;
+                s.format = format;
             }
             return Ok(());
         }
+        if let Some(p) = self.presents {
+            p.reset(id, None);
+        }
+        if self.scanouts.len() <= id as usize {
+            self.scanouts.resize_with(id as usize + 1, || None);
+        }
+        self.last_move = LastMove::default();
+        self.scanouts[id as usize] = Some(Scanout {
+            cursor: CursorShape::default(),
+            width,
+            height,
+            generation: 0,
+            format,
+            layout: None,
+            ring: Vec::new(),
+            last: None,
+            writing: None,
+            scratch: None,
+            seq: 0,
+            dropped: 0,
+            damage: VecDeque::new(),
+            dropped_damage: None,
+            unsent: None,
+        });
+        self.displays.scanout_configured(id);
+        Ok(())
+    }
+
+    /// Starts a new generation of surfaces unless the scanout's are of this
+    /// layout already.
+    fn ring(&mut self, id: u32, layout: Layout) -> Result<(), i32> {
+        let s = self.scanout(id)?;
+        if s.layout == Some(layout) {
+            return Ok(());
+        }
+        let (width, height) = (s.width, s.height);
         let mut ring = Vec::with_capacity(RING);
         for _ in 0..RING {
-            let surface = new_surface(width, height).ok_or(krun::DISPLAY_ERR_INTERNAL)?;
-            let d = descriptor(MTLPixelFormat::BGRA8Unorm, width, height);
+            let surface = new_surface(width, height, layout.format).ok_or(krun::DISPLAY_ERR_INTERNAL)?;
+            let d = descriptor(layout.format, width, height);
             d.setUsage(MTLTextureUsage::ShaderRead | MTLTextureUsage::ShaderWrite);
             let texture = self
                 .device
@@ -542,33 +604,27 @@ impl Display {
             p.reset(id, Some(generation));
         }
         if let Some(sink) = &self.sink {
-            let ports = std::array::from_fn(|i| ring[i].surface.create_mach_port());
-            if let Err(e) = sink.surfaces(id, generation, width, height, ports) {
+            let surfaces = Surfaces {
+                scanout: id,
+                generation,
+                width,
+                height,
+                colorimetry: layout.colorimetry,
+                ports: std::array::from_fn(|i| ring[i].surface.create_mach_port()),
+            };
+            if let Err(e) = sink.surfaces(surfaces) {
                 log::error!("{e:#}");
             }
         }
-        log::info!("scanout {id}: {width}x{height}, generation {generation}");
-        if self.scanouts.len() <= id as usize {
-            self.scanouts.resize_with(id as usize + 1, || None);
-        }
-        self.last_move = LastMove::default();
-        self.scanouts[id as usize] = Some(Scanout {
-            cursor: CursorShape::default(),
-            width,
-            height,
-            generation,
-            ring,
-            last: None,
-            writing: None,
-            scratch: None,
-            seq: 0,
-            dropped: 0,
-            damage: VecDeque::new(),
-            dropped_damage: None,
-            unsent: None,
-            rgba,
-        });
-        self.displays.scanout_configured(id);
+        log::info!("scanout {id}: {width}x{height} {:?}, generation {generation}", layout.colorimetry);
+        let s = self.scanout(id)?;
+        s.generation = generation;
+        s.layout = Some(layout);
+        s.ring = ring;
+        s.last = None;
+        s.seq = 0;
+        s.damage.clear();
+        s.unsent = None;
         Ok(())
     }
 
@@ -651,6 +707,7 @@ impl Display {
     }
 
     fn alloc_frame(&mut self, id: u32) -> Result<(*mut u8, usize), i32> {
+        self.ring(id, CONSOLE)?;
         let s = self.scanout(id)?;
         let Some(index) = Self::free_slot(s, CONSOLE_SURFACE_WAIT) else {
             s.dropped += 1;
@@ -687,6 +744,7 @@ impl Display {
                 p | 0xff00_0000
             }
         };
+        let rgba = s.format == MTLPixelFormat::RGBA8Unorm;
         let surface = &s.ring[index].surface;
         if let Some(scratch) = s
             .scratch
@@ -704,7 +762,7 @@ impl Display {
                     let src = scratch[y * row..(y + 1) * row].as_ptr().cast::<u32>();
                     let dst = base.add(y * stride).cast::<u32>();
                     for x in 0..s.width as usize {
-                        dst.add(x).write_unaligned(fixup(src.add(x).read_unaligned(), s.rgba));
+                        dst.add(x).write_unaligned(fixup(src.add(x).read_unaligned(), rgba));
                     }
                 }
             }
@@ -714,7 +772,7 @@ impl Display {
             // `pixels` 4-byte pixels, rows back to back (checked there).
             let px = unsafe { std::slice::from_raw_parts_mut(surface.base_address().as_ptr().cast::<u32>(), pixels) };
             for p in px {
-                *p = fixup(*p, s.rgba);
+                *p = fixup(*p, rgba);
             }
         }
         // SAFETY: unlocking the lock taken above.
@@ -838,16 +896,24 @@ impl Display {
         wait: Duration,
     ) -> Result<bool, i32> {
         let flush_ns = now_ns();
-        let source = self.blob_texture(b)?;
-        // A blit copies bytes; channels in another order need a shader.
-        let convert = match source.pixelFormat() {
-            MTLPixelFormat::BGRA8Unorm => None,
-            _ => Some(self.convert()?),
+        let colorimetry = match b.colorimetry {
+            krun::DISPLAY_COLORIMETRY_SRGB => Colorimetry::Srgb,
+            krun::DISPLAY_COLORIMETRY_BT2020_PQ => Colorimetry::Bt2020Pq,
+            unknown => {
+                log::warn!("scanout {id}: unsupported colorimetry {unknown}");
+                return Err(krun::DISPLAY_ERR_INVALID_PARAM);
+            }
         };
+        let source = self.blob_texture(b)?;
         let s = self.scanout(id)?;
         if (s.width, s.height) != (b.width, b.height) {
             return Err(krun::DISPLAY_ERR_INVALID_PARAM);
         }
+        let layout = desktop(colorimetry);
+        // A blit copies bytes; another depth or channel order needs a shader.
+        let convert = if source.pixelFormat() == layout.format { None } else { Some(self.convert()?) };
+        self.ring(id, layout)?;
+        let s = self.scanout(id)?;
         let mut changed = Region::damage(damage, s.width, s.height);
         if let Some(d) = s.dropped_damage.take() {
             changed = changed.union(d);
@@ -923,6 +989,7 @@ impl Display {
                 | krun::DISPLAY_FEATURE_BLOB_SCANOUT
                 | krun::DISPLAY_FEATURE_HOTPLUG
                 | krun::DISPLAY_FEATURE_CURSOR
+                | krun::DISPLAY_FEATURE_SCANOUT_COLORIMETRY
                 | if self.presents.is_some() {
                     krun::DISPLAY_FEATURE_PRESENT_FENCE
                 } else {
@@ -1131,6 +1198,13 @@ mod damage_tests {
         #[repr(align(16384))]
         struct Page([u8; 16384]);
 
+        // An 8-bit word as the 10-bit one the GPU converts it to.
+        let ten = |argb: u32| {
+            let channel = |shift: u32| ((argb >> shift & 0xff) * 1023 + 127) / 255;
+            0xc000_0000 | channel(16) << 20 | channel(8) << 10 | channel(0)
+        };
+        let word = |high: u32, middle: u32, low: u32| 0xc000_0000 | high << 20 | middle << 10 | low;
+
         let mut page = Box::new(Page([0; 16384]));
         page.0[256..260].copy_from_slice(&0xff112233u32.to_le_bytes());
         page.0[1024..1028].copy_from_slice(&0xff445566u32.to_le_bytes());
@@ -1148,11 +1222,11 @@ mod damage_tests {
 
             let mut blob = krun_display_blob {
                 resource_id: 1, format, width: 64, height: 8, stride: 256, offset: 0,
-                host_ptr: page.0.as_mut_ptr().cast(), size: 16384,
+                host_ptr: page.0.as_mut_ptr().cast(), size: 16384, colorimetry: krun::DISPLAY_COLORIMETRY_SRGB,
             };
             display.configure(0, 64, 8, format).unwrap();
             display.present_blob(0, &blob, None).unwrap();
-            assert_eq!(pixel(&mut display, 0, 1), 0xff112233);
+            assert_eq!(pixel(&mut display, 0, 1), ten(0xff112233));
 
             // Hold one entire ring as if its consumer had stalled. The
             // second output must still advance, and the first must repair
@@ -1183,11 +1257,46 @@ mod damage_tests {
             blob.stride = 512;
             blob.offset = 512;
             display.present_blob(0, &blob, None).unwrap();
-            assert_eq!(pixel(&mut display, 0, 1), 0xff445566);
+            assert_eq!(pixel(&mut display, 0, 1), ten(0xff445566));
             blob.format = krun::DISPLAY_FORMAT_R8G8B8X8_UNORM;
             display.configure(0, 64, 8, blob.format).unwrap();
             display.present_blob(0, &blob, None).unwrap();
-            assert_eq!(pixel(&mut display, 0, 1), 0xff665544);
+            assert_eq!(pixel(&mut display, 0, 1), ten(0xff665544));
+
+            // 10-bit frames: blue low is the surfaces' own order and is
+            // copied as it is, red low is converted. Another format of the
+            // same size is no new mode.
+            let generation = display.scanout(0).unwrap().generation;
+            // SAFETY: no Metal command reading the page is in flight.
+            unsafe { blob.host_ptr.cast::<u32>().add(blob.offset as usize / 4 + 128).write(word(341, 682, 1)) };
+            for (format, shown) in [
+                (krun::DISPLAY_FORMAT_B10G10R10X2_UNORM, word(341, 682, 1)),
+                (krun::DISPLAY_FORMAT_R10G10B10X2_UNORM, word(1, 682, 341)),
+            ] {
+                blob.format = format;
+                display.configure(0, 64, 8, format).unwrap();
+                display.present_blob(0, &blob, None).unwrap();
+                assert_eq!(pixel(&mut display, 0, 1), shown, "format {format}");
+                assert_eq!(display.scanout(0).unwrap().generation, generation);
+            }
+
+            // The app tags a generation's surfaces, so another colorimetry
+            // is a new one, holding the whole frame.
+            blob.colorimetry = krun::DISPLAY_COLORIMETRY_BT2020_PQ;
+            display.present_blob(0, &blob, Some(&right)).unwrap();
+            assert_ne!(display.scanout(0).unwrap().generation, generation);
+            assert_eq!(pixel(&mut display, 0, 1), word(1, 682, 341));
+            blob.colorimetry = 2;
+            assert_eq!(display.present_blob(0, &blob, None), Err(krun::DISPLAY_ERR_INVALID_PARAM));
+            blob.colorimetry = krun::DISPLAY_COLORIMETRY_SRGB;
+
+            // Back on the console, the surfaces are 8-bit again.
+            display.configure(0, 64, 8, krun::DISPLAY_FORMAT_B8G8R8X8_UNORM).unwrap();
+            let (ptr, len) = display.alloc_frame(0).unwrap();
+            // SAFETY: alloc_frame handed us this buffer until present_frame.
+            unsafe { ptr.write_bytes(0x34, len) };
+            display.present_frame(0).unwrap();
+            assert_eq!(pixel(&mut display, 0, 7), 0xff343434);
             blob.stride = 4;
             assert_eq!(display.present_blob(0, &blob, None), Err(krun::DISPLAY_ERR_INVALID_PARAM));
         });

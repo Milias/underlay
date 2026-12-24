@@ -30,7 +30,7 @@ pub const WEBCAM_PORT: u32 = 905;
 const _: () = assert!(WEBCAM_PORT < 1024);
 
 /// Bumped on every incompatible change to either channel.
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 
 /// Control frame header: payload length, kind, and two reserved bytes.
 pub const HEADER_LEN: usize = 8;
@@ -210,7 +210,7 @@ pub type EdidBase = [u8; EDID_BASE_LEN];
 pub const EDID_BASE_LEN: usize = 128;
 
 /// One scanout's display: `u32 scanout, u32 enabled, u32 width, u32 height,
-/// u32 refresh Hz, u16 width mm, u16 height mm`, then the monitor's
+/// u32 refresh Hz, u16 width mm, u16 height mm, u32 hdr`, then the monitor's
 /// [`EdidBase`], all zeros for a screen without one. The guest is shown the
 /// monitor's identity from it; the timings are the mode's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -222,10 +222,12 @@ pub struct DisplayState {
     pub refresh_hz: u32,
     pub width_mm: u16,
     pub height_mm: u16,
+    /// The Mac's screen can show more than its SDR white.
+    pub hdr: bool,
     pub edid: Option<EdidBase>,
 }
 
-pub const DISPLAY_STATE_LEN: usize = 24 + EDID_BASE_LEN;
+pub const DISPLAY_STATE_LEN: usize = 28 + EDID_BASE_LEN;
 
 /// The part of a scanout the Mac's screen cannot show, the camera housing at
 /// the top of a MacBook's panel: a rectangle in the scanout's pixels, origin
@@ -802,6 +804,7 @@ impl Frame {
                     }
                     out.extend_from_slice(&d.width_mm.to_le_bytes());
                     out.extend_from_slice(&d.height_mm.to_le_bytes());
+                    out.extend_from_slice(&u32::from(d.hdr).to_le_bytes());
                     out.extend_from_slice(&d.edid.unwrap_or([0; EDID_BASE_LEN]));
                 }
             }
@@ -890,7 +893,8 @@ impl Frame {
                         refresh_hz: u32_at(d, 16),
                         width_mm: u16::from_le_bytes([d[20], d[21]]),
                         height_mm: u16::from_le_bytes([d[22], d[23]]),
-                        edid: Some(d[24..].try_into().unwrap()).filter(|e| *e != [0; EDID_BASE_LEN]),
+                        hdr: u32_at(d, 24) != 0,
+                        edid: Some(d[28..].try_into().unwrap()).filter(|e| *e != [0; EDID_BASE_LEN]),
                     })
                     .collect();
                 Frame::Displays(states)
@@ -1079,6 +1083,7 @@ mod tests {
                 refresh_hz: 120,
                 width_mm: 597,
                 height_mm: 336,
+                hdr: true,
                 edid: Some([7; EDID_BASE_LEN]),
             },
         ]));

@@ -9,7 +9,7 @@ use mach2::message::*;
 use mach2::port::{MACH_PORT_NULL, mach_port_t};
 use mach2::traps::mach_task_self;
 use std::ffi::CString;
-use underlay_proto::display::{CURSOR, CURSOR_MAX, CURSOR_MOVE, DISABLED, FRAME, RING, SURFACES};
+use underlay_proto::display::{CURSOR, CURSOR_MAX, CURSOR_MOVE, Colorimetry, DISABLED, FRAME, RING, SURFACES};
 
 #[repr(C)]
 struct SurfacesMsg {
@@ -20,6 +20,17 @@ struct SurfacesMsg {
     generation: u32,
     width: u32,
     height: u32,
+    colorimetry: u32,
+}
+
+/// A scanout's new generation of surfaces, with a send right to each.
+pub struct Surfaces {
+    pub scanout: u32,
+    pub generation: u32,
+    pub width: u32,
+    pub height: u32,
+    pub colorimetry: Colorimetry,
+    pub ports: [mach_port_t; RING],
 }
 
 pub struct Frame {
@@ -128,14 +139,8 @@ impl Sink {
     }
 
     /// Announces a scanout's surfaces. Takes the send rights in `ports`.
-    pub fn surfaces(
-        &self,
-        scanout: u32,
-        generation: u32,
-        width: u32,
-        height: u32,
-        ports: [mach_port_t; RING],
-    ) -> Result<()> {
+    pub fn surfaces(&self, surfaces: Surfaces) -> Result<()> {
+        let Surfaces { scanout, generation, width, height, colorimetry, ports } = surfaces;
         let mut msg = SurfacesMsg {
             header: header(self.port, SURFACES, size_of::<SurfacesMsg>(), true),
             body: mach_msg_body_t {
@@ -146,6 +151,7 @@ impl Sink {
             generation,
             width,
             height,
+            colorimetry: colorimetry as u32,
         };
         self.send(&mut msg, SURFACES_TIMEOUT_MS).map_err(|kr| {
             // A message that was not sent leaves its rights with us.

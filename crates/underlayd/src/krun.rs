@@ -24,6 +24,7 @@ pub const DISPLAY_FEATURE_BLOB_SCANOUT: u64 = 2;
 pub const DISPLAY_FEATURE_HOTPLUG: u64 = 4;
 pub const DISPLAY_FEATURE_PRESENT_FENCE: u64 = 8;
 pub const DISPLAY_FEATURE_CURSOR: u64 = 16;
+pub const DISPLAY_FEATURE_SCANOUT_COLORIMETRY: u64 = 32;
 pub const DISPLAY_PRESENT_PENDING: i32 = 1;
 
 pub const DISPLAY_ERR_INTERNAL: i32 = -1;
@@ -36,6 +37,13 @@ pub const DISPLAY_FORMAT_B8G8R8A8_UNORM: u32 = 1;
 pub const DISPLAY_FORMAT_B8G8R8X8_UNORM: u32 = 2;
 pub const DISPLAY_FORMAT_R8G8B8A8_UNORM: u32 = 67;
 pub const DISPLAY_FORMAT_R8G8B8X8_UNORM: u32 = 134;
+pub const DISPLAY_FORMAT_R10G10B10A2_UNORM: u32 = 8;
+pub const DISPLAY_FORMAT_B10G10R10A2_UNORM: u32 = 131;
+pub const DISPLAY_FORMAT_B10G10R10X2_UNORM: u32 = 233;
+pub const DISPLAY_FORMAT_R10G10B10X2_UNORM: u32 = 308;
+
+pub const DISPLAY_COLORIMETRY_SRGB: u32 = 0;
+pub const DISPLAY_COLORIMETRY_BT2020_PQ: u32 = 1;
 
 pub const INPUT_ERR_INVALID_PARAM: i32 = -4;
 pub const INPUT_CONFIG_FEATURE_QUERY: u64 = 1;
@@ -78,6 +86,7 @@ pub struct krun_display_blob {
     pub offset: u32,
     pub host_ptr: *mut c_void,
     pub size: u64,
+    pub colorimetry: u32,
 }
 
 #[repr(C)]
@@ -91,6 +100,7 @@ pub struct krun_display_mode {
     pub height_mm: u16,
     pub has_identity: u32,
     pub identity: EdidBase,
+    pub hdr: u32,
 }
 
 #[repr(C)]

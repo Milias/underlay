@@ -13,7 +13,8 @@
 //! - `SURFACES`: complex. `mach_msg_body_t` (4) with [`RING`] port
 //!   descriptors (12 each, `MACH_MSG_TYPE_MOVE_SEND` of
 //!   `IOSurfaceCreateMachPort`), then `u32 scanout, u32 generation,
-//!   u32 width, u32 height`.
+//!   u32 width, u32 height, u32 colorimetry`, a [`Colorimetry`] that holds
+//!   for every frame of the generation.
 //! - `FRAME`: `u32 scanout, u32 generation, u32 index, u32 dropped,
 //!   u64 seq, u64 flush_ns, u32 x, u32 y, u32 width, u32 height,
 //!   u64 released_ns, u32 released_why, u32 reserved`.
@@ -53,3 +54,11 @@ pub const CURSOR_MOVE: i32 = 0x5505;
 
 /// The largest cursor side, in pixels; larger images are cropped.
 pub const CURSOR_MAX: usize = 64;
+
+/// What the code values of a scanout's surfaces and cursor mean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Colorimetry {
+    Srgb = 0,
+    Bt2020Pq = 1,
+}

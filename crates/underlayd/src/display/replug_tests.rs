@@ -104,3 +104,12 @@ fn a_display_the_guest_turned_off_takes_its_new_mode_at_once() {
     assert!(displays.update(&[connected(0, 2336, 1460)]).is_empty());
     assert_eq!(shown(&displays, 0), connected(0, 2336, 1460));
 }
+
+#[test]
+fn a_display_that_gains_hdr_is_replugged_for_the_guest_to_read_it_again() {
+    let displays = shown_by_the_guest(vec![connected(0, 2992, 1934)]);
+    let hdr = DisplayState { hdr: true, ..connected(0, 2992, 1934) };
+    assert_eq!(displays.update(&[hdr]), [0]);
+    displays.scanout_turned_off(0);
+    assert_eq!(shown(&displays, 0), hdr);
+}

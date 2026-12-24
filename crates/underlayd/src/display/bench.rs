@@ -63,6 +63,7 @@ fn mixed_refresh() {
                 offset: 0,
                 host_ptr: memory[i].as_mut_ptr().cast(),
                 size: (memory[i].len() * size_of::<Page>()) as u64,
+                colorimetry: krun::DISPLAY_COLORIMETRY_SRGB,
             };
             display.configure(i as u32, width, height, format).unwrap();
             for _ in 0..RING {
@@ -160,6 +161,7 @@ fn alternating_damage() {
             offset: 0,
             host_ptr: memory[i].as_mut_ptr().cast(),
             size: (memory[i].len() * size_of::<Page>()) as u64,
+            colorimetry: krun::DISPLAY_COLORIMETRY_SRGB,
         });
         let clip = krun_rect {
             x: 0,
@@ -232,6 +234,7 @@ fn scaled_external_scanout() {
                     offset: 0,
                     host_ptr: memory.as_mut_ptr().cast(),
                     size: (memory.len() * size_of::<Page>()) as u64,
+                    colorimetry: krun::DISPLAY_COLORIMETRY_SRGB,
                 };
                 display.present_blob(1, &blob, None).unwrap();
                 assert_eq!(pixel(&mut display, 1, height as usize - 1), expected, "{width}x{height}");
