@@ -27,14 +27,39 @@ enum Brand {
         Bundle.main.url(forResource: "AppIcon", withExtension: "icns").flatMap { NSImage(contentsOf: $0) }
     }
 
+    /// The picture's pixels for either density of screen. The menu bar draws
+    /// its items anew on every display when another display becomes the active
+    /// one, and drawing the mark's SVG holds the main thread, and with it the
+    /// guest's pointer, for a quarter second each time.
+    static func bitmaps(of picture: NSImage) -> NSImage {
+        let image = NSImage(size: picture.size)
+        for density: CGFloat in [1, 2] {
+            guard let pixels = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: Int((picture.size.width * density).rounded(.up)),
+                pixelsHigh: Int((picture.size.height * density).rounded(.up)),
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            ) else { return picture }
+            pixels.size = picture.size
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: pixels)
+            picture.draw(in: NSRect(origin: .zero, size: picture.size))
+            NSGraphicsContext.restoreGraphicsState()
+            image.addRepresentation(pixels)
+        }
+        return image
+    }
+
     /// The mark for the menu bar, as a template image: Tux's outline from
     /// the bundle, or the two sheets, the upper one solid and the lower
     /// one an outline.
     static func menuBarImage() -> NSImage {
         if let url = Bundle.main.url(forResource: "logo", withExtension: "svg"), let logo = NSImage(contentsOf: url) {
             logo.size = NSSize(width: 17 * logo.size.width / max(1, logo.size.height), height: 17)
-            logo.isTemplate = true
-            return logo
+            let mark = bitmaps(of: logo)
+            mark.isTemplate = true
+            return mark
         }
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
             func sheet(_ cy: CGFloat) -> NSBezierPath {
