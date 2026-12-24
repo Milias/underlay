@@ -127,10 +127,11 @@ its own display first: macOS takes a new window of an app in full screen
 into full screen itself, on the display of the app's key window. ⌃⌥⌘H hides
 the app and takes every display to the Space before the guest's, since a
 full-screen Space stays on its display when its app hides. The next return
-takes every display back to the guest's Space with Mission Control's
-Ctrl-Left and Ctrl-Right, one display after another with the cursor on it,
-since Mission Control moves the display the cursor is on. The settings and
-the alerts open over the guest's screens.
+takes every display back to the guest's Space. All displays switch at once
+and without a slide: the app posts a trackpad swipe of extreme velocity and
+almost no travel for each, with the cursor on it, since macOS moves the
+display the cursor is on. The settings and the alerts open over the guest's
+screens.
 
 A return from macOS brings the guest to the front. If the key window is
 still invisible after 400 ms, the app retries. After another 800 ms it tries
@@ -315,7 +316,7 @@ each desktop, so the guest does not accelerate it a second time.
 The Mac's own cursor is hidden and detached from the mouse while the app
 is in front. When the app loses focus, macOS regains the pointer at the
 position of the guest's cursor. The hidden cursor waits on the display the
-guest's pointer is on, whose Space Mission Control switches, and a display
+guest's pointer is on, whose Space ⌃⌥⌘← and ⌃⌥⌘→ switch, and a display
 that shows a Space of macOS's gives macOS the pointer until the guest is on
 every display again. A warp of the hidden cursor is left out of the next
 mouse event's motion, and a move that the view hears twice is sent once.

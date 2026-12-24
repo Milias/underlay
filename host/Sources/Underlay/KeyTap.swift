@@ -4,9 +4,8 @@
 // play, next, previous) come as system-defined events and go to the guest
 // the same way; brightness stays with macOS. While a guest window is the
 // key window of the active app, the tap hands every key event to that
-// window's input and swallows it. Other events, the Ctrl-arrows the app
-// posts to Mission Control itself, and keys while another app is in front,
-// go on as usual. Needs the Accessibility permission; without
+// window's input and swallows it. Other events, and keys while another app
+// is in front, go on as usual. Needs the Accessibility permission; without
 // it the guest gets what AppKit delivers.
 import AppKit
 import ApplicationServices
@@ -95,7 +94,7 @@ final class KeyTap {
             }
             return nil
         }
-        guard let view = target(), let e = NSEvent(cgEvent: event), !Spaces.isPosted(event) else {
+        guard let view = target(), let e = NSEvent(cgEvent: event) else {
             return Unmanaged.passUnretained(event)
         }
         switch type {

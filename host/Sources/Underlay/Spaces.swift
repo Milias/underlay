@@ -1,7 +1,7 @@
 // Which Space each display shows and the order its Spaces come in, read
 // from the window server's private calls since macOS has no public ones,
-// and Mission Control's own Ctrl-Left and Ctrl-Right to move a display
-// between them.
+// and the trackpad swipe that moves a display between them, posted too fast
+// for macOS to show the slide.
 import AppKit
 
 struct SpaceID: Hashable { let raw: Int }
@@ -17,8 +17,24 @@ enum Spaces {
     private static let removeWindows = WindowServer.symbol("CGSRemoveWindowsFromSpaces", as: MoveWindows.self)
     private static let allSpaces: Int32 = 7
     private static let desktopType = 0
-    private static let postedEventMarker: Int64 = 0x5350_4143
-    private static let heldChord: CGEventFlags = [.maskControl, .maskAlternate, .maskCommand]
+
+    private enum SwipeField {
+        static let eventType = CGEventField(rawValue: 55)!
+        static let gesture = CGEventField(rawValue: 110)!
+        static let axis = CGEventField(rawValue: 123)!
+        static let progress = CGEventField(rawValue: 124)!
+        static let horizontalVelocity = CGEventField(rawValue: 129)!
+        static let verticalVelocity = CGEventField(rawValue: 130)!
+        static let phase = CGEventField(rawValue: 132)!
+    }
+
+    private enum SwipePhase: Int64, CaseIterable { case began = 1, changed = 2, ended = 4 }
+
+    private static let dockControlEvent: Int64 = 30
+    private static let dockSwipeGesture: Int64 = 23
+    private static let horizontalAxis: Int64 = 1
+    private static let imperceptibleProgress = 0.000016
+    private static let velocityWithoutSlide = 2000.0
 
     struct Display {
         let shown: SpaceID
@@ -79,59 +95,61 @@ enum Spaces {
         return to + offset - from
     }
 
-    /// Whether `event` is one of the Ctrl-arrows `move` posts, which the key
-    /// tap leaves to macOS.
-    static func isPosted(_ event: CGEvent) -> Bool {
-        event.getIntegerValueField(.eventSourceUserData) == postedEventMarker
+    /// Moves the display the cursor is on `steps` Spaces right, or left when
+    /// negative, unless its Spaces end before that.
+    static func moveDisplayUnderCursor(_ steps: Int) {
+        guard let cursor = CGEvent(source: nil)?.location else { return }
+        var id = CGDirectDisplayID()
+        var count: UInt32 = 0
+        guard CGGetDisplaysWithPoint(cursor, 1, &id, &count) == .success, count == 1, let d = display(id),
+              let shown = d.order.firstIndex(of: d.shown), d.order.indices.contains(shown + steps) else { return }
+        swipe(steps, at: cursor)
     }
 
-    /// Runs `act` once Ctrl, Opt and Cmd are all released, since Mission
-    /// Control drops keys that arrive while the chord that asked for them is
-    /// held. The returned timer cancels the wait.
-    @discardableResult
-    static func afterRelease(_ act: @escaping () -> Void) -> Timer {
-        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { timer in
-            guard CGEventSource.flagsState(.hidSystemState).isDisjoint(with: heldChord) else { return }
-            timer.invalidate()
-            act()
-        }
+    /// Moves `display` `steps` Spaces right, or left when negative. macOS
+    /// moves the display the cursor is on, so the cursor is left there.
+    static func move(_ display: CGDirectDisplayID, _ steps: Int) {
+        let bounds = CGDisplayBounds(display)
+        let middle = CGPoint(x: bounds.midX, y: bounds.midY)
+        CGWarpMouseCursorPosition(middle)
+        swipe(steps, at: middle)
     }
 
-    /// Mission Control's Ctrl-Right, or Ctrl-Left for negative `steps`, on
-    /// the display the cursor is on when Mission Control reads them.
-    static func move(_ steps: Int) {
-        let arrow: CGKeyCode = steps > 0 ? 0x7C : 0x7B
+    private static func swipe(_ steps: Int, at point: CGPoint) {
+        let velocity = velocityWithoutSlide * Double(steps)
         for _ in 0..<abs(steps) {
-            for down in [true, false] {
-                let key = CGEvent(keyboardEventSource: nil, virtualKey: arrow, keyDown: down)
-                key?.flags = [.maskControl, .maskSecondaryFn, .maskNumericPad]
-                key?.setIntegerValueField(.eventSourceUserData, value: postedEventMarker)
-                key?.post(tap: .cghidEventTap)
+            for phase in SwipePhase.allCases {
+                guard let event = CGEvent(source: nil) else { return }
+                event.setIntegerValueField(SwipeField.eventType, value: dockControlEvent)
+                event.setIntegerValueField(SwipeField.gesture, value: dockSwipeGesture)
+                event.setIntegerValueField(SwipeField.axis, value: horizontalAxis)
+                event.setIntegerValueField(SwipeField.phase, value: phase.rawValue)
+                event.setDoubleValueField(SwipeField.progress, value: steps > 0 ? imperceptibleProgress : -imperceptibleProgress)
+                event.setDoubleValueField(SwipeField.horizontalVelocity, value: velocity)
+                event.setDoubleValueField(SwipeField.verticalVelocity, value: velocity)
+                event.location = point
+                event.flags = []
+                event.post(tap: .cgSessionEventTap)
             }
         }
     }
 }
 
-/// Takes displays, one after another, to the Space of their guest window,
-/// or to the one `offset` Spaces right of it.
-/// Mission Control moves the display the cursor is on when it reads the
-/// keys, so each display waits for the one before it to arrive. It drops
-/// keys that come while a Space slides or while the chord that started the
-/// trip is still held, so the trip waits for the chord's release and sends
-/// a display that has not arrived its keys again.
+/// Takes displays, all at once, to the Space of their guest window, or to
+/// the one `offset` Spaces right of it. A display that has not arrived is
+/// sent again.
 final class SpaceTrip {
-    private var waiting: [ScreenWindow]
-    private var moving: ScreenWindow?
-    private var tries = 0
+    private let windows: [ScreenWindow]
     private let offset: Int
-    private let cursor = CGEvent(source: nil)?.location
+    private var tries = 0
     private var observer: NSObjectProtocol?
     private var timeout: Timer?
 
-    private static let triesPerDisplay = 3
+    private static let maximumTries = 3
+    private static let arrivalTimeout: TimeInterval = 1
 
     init(windows: [ScreenWindow], offset: Int = 0) {
-        waiting = windows
+        self.windows = windows
         self.offset = offset
     }
 
@@ -142,42 +160,30 @@ final class SpaceTrip {
     func start() {
         observer = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.arrived() }
-        timeout = Spaces.afterRelease { [weak self] in self?.next() }
+        ) { [weak self] _ in self?.finishIfArrived() }
+        send()
     }
 
-    /// The display still on its way, or the next one not on its window's
-    /// Space yet, counted when its turn comes: the one before can have
-    /// moved it.
-    private func next() {
-        timeout?.invalidate()
-        if let moving, tries < Self.triesPerDisplay, let steps = Spaces.steps(from: moving.display, to: moving, offset: offset), steps != 0 {
-            return send(steps)
-        }
-        moving = nil
-        while !waiting.isEmpty {
-            let window = waiting.removeFirst()
-            guard let steps = Spaces.steps(from: window.display, to: window, offset: offset), steps != 0 else { continue }
-            moving = window
-            tries = 0
-            return send(steps)
-        }
-        finish()
+    private func stepsLeft(_ window: ScreenWindow) -> Int {
+        Spaces.steps(from: window.display, to: window, offset: offset) ?? 0
     }
 
-    private func send(_ steps: Int) {
-        guard let moving else { return }
+    private func send() {
+        let away = windows.filter { stepsLeft($0) != 0 }
+        guard !away.isEmpty, tries < Self.maximumTries else { return finish() }
         tries += 1
-        NSLog("Underlay: display %u goes %d Spaces over, try %d", moving.display, steps, tries)
-        let bounds = CGDisplayBounds(moving.display)
-        CGWarpMouseCursorPosition(CGPoint(x: bounds.midX, y: bounds.midY))
-        Spaces.move(steps)
-        timeout = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { [weak self] _ in self?.next() }
+        let cursor = CGEvent(source: nil)?.location
+        for window in away {
+            let steps = stepsLeft(window)
+            NSLog("Underlay: display %u goes %d Spaces over, try %d", window.display, steps, tries)
+            Spaces.move(window.display, steps)
+        }
+        if let cursor { CGWarpMouseCursorPosition(cursor) }
+        timeout = Timer.scheduledTimer(withTimeInterval: Self.arrivalTimeout, repeats: false) { [weak self] _ in self?.send() }
     }
 
-    private func arrived() {
-        guard let moving, Spaces.steps(from: moving.display, to: moving, offset: offset) == 0 else { return }
-        next()
+    private func finishIfArrived() {
+        if windows.allSatisfy({ stepsLeft($0) == 0 }) { finish() }
     }
 
     private func finish() {
@@ -185,6 +191,5 @@ final class SpaceTrip {
         guard let observer else { return }
         NSWorkspace.shared.notificationCenter.removeObserver(observer)
         self.observer = nil
-        if let cursor { CGWarpMouseCursorPosition(cursor) }
     }
 }

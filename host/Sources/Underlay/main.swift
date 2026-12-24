@@ -993,7 +993,7 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     /// The Mac's hidden cursor waits on the display the guest's pointer is
-    /// on, which is the one Mission Control's keys switch the Space of.
+    /// on, which is the one whose Space Ctrl-Opt-Cmd-Left and Right switch.
     func parkPointer(on slot: Int) {
         guard capture.on, let screen = windows[slot]?.screen else { return }
         capture.park(globalPoint(parkingPlace(on: screen)))
@@ -1164,8 +1164,7 @@ final class App: NSObject, NSApplicationDelegate {
     /// settings, S suspends the guest, R restarts it, F shows or hides the
     /// stutter figures, T starts and ends a frame trace. W switches between
     /// titled and covering windows. Left and Right switch the display the
-    /// cursor is on one Space left or right, as Mission Control's Ctrl-Left
-    /// and Ctrl-Right.
+    /// cursor is on one Space left or right.
     func chord(_ e: NSEvent) -> Bool {
         // macOS's lock chord, which the guest does not get.
         if e.keyCode == 0x0C, e.modifierFlags.intersection([.control, .option, .command, .shift]) == [.control, .command] {
@@ -1201,7 +1200,7 @@ final class App: NSObject, NSApplicationDelegate {
             everyDisplayToGuest()
         case UInt16(kVK_LeftArrow), UInt16(kVK_RightArrow):
             let steps = e.keyCode == UInt16(kVK_RightArrow) ? 1 : -1
-            Spaces.afterRelease { Spaces.move(steps) }
+            Spaces.moveDisplayUnderCursor(steps)
         case 0x2B:
             showLibrary(settings: true)
         case 0x01:

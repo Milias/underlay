@@ -354,11 +354,12 @@ extension App: NSMenuDelegate, NSMenuItemValidation {
     /// since a full-screen Space stays on its display when its app hides. The
     /// next return takes every display back.
     func leaveForMacOS() {
+        if !options.windowed {
+            tripOnReturn = true
+            spaceTrip = SpaceTrip(windows: Array(windows.values), offset: -1)
+            spaceTrip?.start()
+        }
         NSApp.hide(nil)
-        guard !options.windowed else { return }
-        tripOnReturn = true
-        spaceTrip = SpaceTrip(windows: Array(windows.values), offset: -1)
-        spaceTrip?.start()
     }
 
     /// Every display to the guest's Space, the guest in front.
