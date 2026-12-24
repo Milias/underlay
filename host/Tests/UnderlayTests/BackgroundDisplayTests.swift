@@ -13,7 +13,7 @@ import Testing
         try #require(IOSurface(properties: [.width: 512, .height: 512, .bytesPerElement: 4, .pixelFormat: 0x42475241]))
     }
     let tiles = view.tiles
-    tiles.configure(width: 512, height: 512)
+    tiles.configure(width: 512, height: 512, colorimetry: .srgb)
     let base = try #require(tiles.layer.sublayers?.first)
     let damage = CGRect(x: 0, y: 0, width: 10, height: 10)
     #expect(tiles.show(ring, index: 0, damage: damage))
@@ -43,11 +43,11 @@ import Testing
     let tiles = Tiles()
     let surface = try #require(IOSurface(properties: [.width: 16, .height: 16, .bytesPerElement: 4, .pixelFormat: 0x42475241]))
     tiles.setVisible(false)
-    tiles.configure(width: 16, height: 16)
+    tiles.configure(width: 16, height: 16, colorimetry: .srgb)
     #expect(!tiles.show([surface], index: 0, damage: .zero))
     #expect(tiles.layer.sublayers?.first?.contents == nil)
     #expect(tiles.composite() != nil)
-    tiles.configure(width: 16, height: 16)
+    tiles.configure(width: 16, height: 16, colorimetry: .srgb)
     tiles.setVisible(true)
     #expect(tiles.layer.sublayers?.first?.contents == nil)
     #expect(tiles.composite() == nil)

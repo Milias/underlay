@@ -15,6 +15,8 @@ struct ScreenMode: Equatable {
     var widthMM: Int
     var heightMM: Int
     var edid: Data? = nil
+    /// The screen can show more than its SDR white.
+    var hdr = false
 
     /// A scaled macOS desktop can have a backing store much larger than
     /// the actual panel. Keep its aspect ratio, rotation, refresh and EDID.
@@ -37,6 +39,7 @@ struct ScreenMode: Equatable {
     var arg: String {
         "\(width)x\(height)@\(hz)" + (widthMM > 0 && heightMM > 0 ? "/\(widthMM)x\(heightMM)" : "")
             + (edid.map { ",edid=" + $0.map { String(format: "%02x", $0) }.joined() } ?? "")
+            + (hdr ? ",hdr" : "")
     }
 }
 
@@ -115,7 +118,8 @@ enum Screens {
         let mm = CGDisplayScreenSize(display)
         let mode = ScreenMode(width: Int(screen.frame.width * scale), height: Int(screen.frame.height * scale),
                               hz: screen.maximumFramesPerSecond > 0 ? screen.maximumFramesPerSecond : 60,
-                              widthMM: Int(mm.width.rounded()), heightMM: Int(mm.height.rounded()))
+                              widthMM: Int(mm.width.rounded()), heightMM: Int(mm.height.rounded()),
+                              hdr: screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1)
         guard CGDisplayIsBuiltin(display) == 0 else { return mode }
         // Some panels expose their native timing only among duplicate
         // low-resolution modes. Do not guess from the monitor's size.

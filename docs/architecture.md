@@ -154,7 +154,7 @@ software rendering path.
 
 The guest's scanout buffer is shared memory that only `underlayd` can
 see. For each frame, `underlayd` copies the damaged region into an
-IOSurface with a GPU blit and sends the app a small Mach message that
+IOSurface on the GPU and sends the app a small Mach message that
 names the surface. The app assigns the surface to a Core Animation layer.
 The app does no rendering of its own.
 
@@ -164,6 +164,27 @@ surface. When the tiles cover more than a quarter of the grid the newest
 surface becomes the background. This bounds display references to two
 surfaces per scanout. Once the first frame is in place, an empty damage
 report leaves those layers untouched. The app still acknowledges the frame.
+
+### 10-bit and HDR
+
+The desktop's surfaces are 10-bit. A compositor's XRGB2101010 frame is a
+blit into them, and an 8-bit or red-first buffer is converted by a compute
+kernel. The text console's surfaces are 8-bit.
+
+The app marks a display `hdr` when its screen can show more than SDR
+white. libkrun then writes a CTA-861 extension into that display's EDID,
+with BT.2020 and SMPTE ST 2084, and the guest's compositor can turn HDR on
+through the connector's `Colorspace` and `HDR_OUTPUT_METADATA` properties.
+`SET_SCANOUT_BLOB` says whether a frame is PQ, `underlayd` starts a new
+generation of surfaces when that changes, and the app tags them BT.2100 PQ
+with a content headroom and turns tone mapping off on their layers. PQ's
+reference white of 203 nits then shows at the Mac's SDR white, which is
+where wlroots puts SDR content, and brighter values go as far above it as
+the display's headroom allows. The app draws the cursor of a PQ scanout,
+and pictures of it, into sRGB without tone mapping.
+
+This needs the guest kernel's `0109` patch. Without it, and on a screen
+that shows no more than SDR white, the output is SDR.
 
 ### Pacing
 
@@ -211,7 +232,7 @@ screen by the manufacturer, product and serial number in bytes 8 to 15 and
 by the serial text of its descriptor, which the screen's own registry entry
 states, since monitors of one model can share the numbers. `--display`
 carries the screen's size and the EDID's 128-byte base block as
-`WIDTHxHEIGHT@HZ/WIDTHMMxHEIGHTMM,edid=HEX`, and a display's state in the
+`WIDTHxHEIGHT@HZ/WIDTHMMxHEIGHTMM,edid=HEX,hdr`, and a display's state in the
 control protocol carries the block for a monitor whose EDID reaches the
 registry after its screen reaches AppKit. libkrun copies the manufacturer,
 product, serial number, manufacture date, name and serial string from the

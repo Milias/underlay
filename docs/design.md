@@ -259,8 +259,8 @@ created over existing memory with public API.
 **Decision.** `underlayd` blits each frame into an IOSurface and sends it
 to the app, which assigns it to a Core Animation layer. IOSurfaces travel
 as Mach ports, so the app registers a Mach service and passes its name to
-`underlayd`. Surfaces are sent once per display mode, and each frame is a
-small message that names one of them.
+`underlayd`. Surfaces are sent once per display mode and colorimetry, and
+each frame is a small message that names one of them.
 
 **Alternatives.**
 
@@ -283,8 +283,8 @@ small message that names one of them.
   background directly, avoiding a layer update for every tile.
 - *Direct scanout.* The kernel offers ARGB and ABGR formats on the
   primary plane, so a compositor can place a full-screen client's buffer
-  on it directly. `underlayd` converts channel order with a compute
-  kernel. Full-screen Chromium running the WebGL Aquarium at 120 frames
+  on it directly. `underlayd` converts depth and channel order with a
+  compute kernel. Full-screen Chromium running the WebGL Aquarium at 120 frames
   per second then uses 46 to 49% of the GPU instead of 52 to 54%.
 - *Shader cache.* Metal compiles each shader the first time it is used,
   which stalls a frame for 10 to 50 ms. KosmicKrisp logs every shader it

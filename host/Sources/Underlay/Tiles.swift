@@ -6,6 +6,15 @@ import Foundation
 import IOSurface
 import QuartzCore
 
+private extension Proto.Colorimetry {
+    /// A PQ frame shows above SDR white, as it is; an sRGB one has a layer's
+    /// defaults.
+    func apply(to layer: CALayer) {
+        layer.preferredDynamicRange = self == .bt2020PQ ? .high : .standard
+        layer.toneMapMode = self == .bt2020PQ ? .never : .automatic
+    }
+}
+
 final class Tiles {
     /// Tile side, in scanout pixels.
     static let side = 256
@@ -23,6 +32,7 @@ final class Tiles {
     private var latest: IOSurface?
     private var visible = true
     private var deferredIndex: Int?
+    private var colorimetry = Proto.Colorimetry.srgb
 
     // Each IOSurface holds a complete frame. Replay the newest one even
     // when the guest has since stopped drawing, e.g. at the lock screen.
@@ -58,9 +68,11 @@ final class Tiles {
     ]
 
     /// Replacing the ring invalidates even a frame with the same dimensions.
-    func configure(width: Int, height: Int) {
+    func configure(width: Int, height: Int, colorimetry: Proto.Colorimetry) {
         locked {
             resetFrames()
+            self.colorimetry = colorimetry
+            colorimetry.apply(to: base)
             let new = CGSize(width: width, height: height)
             guard new != size else { return }
             size = new
@@ -109,6 +121,7 @@ final class Tiles {
                         tile.actions = Tiles.still
                         tile.isOpaque = true
                         tile.edgeAntialiasingMask = []
+                        colorimetry.apply(to: tile)
                         let x = col * Tiles.side, y = row * Tiles.side
                         let w = min(Tiles.side, Int(size.width) - x), h = min(Tiles.side, Int(size.height) - y)
                         tile.frame = CGRect(x: x, y: y, width: w, height: h)
@@ -169,7 +182,7 @@ final class Tiles {
         for (frame, surface) in parts {
             let key = ObjectIdentifier(surface)
             if whole[key] == nil {
-                let image = CIImage(ioSurface: surface)
+                let image = CIImage.sdr(surface)
                 whole[key] = ci.createCGImage(image, from: image.extent)
             }
             guard let part = whole[key]?.cropping(to: frame) else { return nil }

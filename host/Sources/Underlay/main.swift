@@ -1052,7 +1052,7 @@ final class App: NSObject, NSApplicationDelegate {
     func state(_ slot: Int, _ m: ScreenMode, on: Bool) -> Proto.DisplayState {
         Proto.DisplayState(scanout: UInt32(slot), enabled: on, width: UInt32(m.width), height: UInt32(m.height),
                            refreshHz: UInt32(m.hz), widthMM: UInt16(m.widthMM), heightMM: UInt16(m.heightMM),
-                           edid: m.edid)
+                           hdr: m.hdr, edid: m.edid)
     }
 
     /// Every input report to the guest goes through here, so the frame trace

@@ -14,21 +14,21 @@ import Testing
     let overlay = CursorOverlay()
     container.addSublayer(overlay.layer)
     overlay.set(scanoutSize: CGSize(width: 400, height: 200))
-    saved.restore(on: overlay)
+    saved.restore(on: overlay, in: .srgb)
     #expect(overlay.hotSpot() == CGPoint(x: 20, y: 90))
     #expect(overlay.moved == when)
 }
 
 @Test @MainActor func detachedTilesDropPreviousRingEvenAtSameSize() throws {
     let tiles = Tiles()
-    tiles.configure(width: 16, height: 16)
+    tiles.configure(width: 16, height: 16, colorimetry: .srgb)
     let layer = try #require(tiles.layer.sublayers?.first)
     for replace in [true, false] {
         let surface = try #require(IOSurface(properties: [.width: 16, .height: 16, .bytesPerElement: 4]))
         tiles.show([surface], index: 0, damage: .zero)
         #expect(layer.contents != nil)
         if replace {
-            tiles.configure(width: 16, height: 16)
+            tiles.configure(width: 16, height: 16, colorimetry: .srgb)
         } else {
             tiles.clear()
         }
@@ -41,7 +41,7 @@ import Testing
     let width = 1056, height = 784
     let size = CGRect(x: 0, y: 0, width: width, height: height)
     let tiles = Tiles()
-    tiles.configure(width: width, height: height)
+    tiles.configure(width: width, height: height, colorimetry: .srgb)
     let ring = try (0..<4).map { _ in
         try #require(IOSurface(properties: [.width: width, .height: height, .bytesPerElement: 4,
                                            .pixelFormat: 0x42475241]))

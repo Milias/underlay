@@ -14,26 +14,72 @@ import UniformTypeIdentifiers
 /// Preserve the original move time so restoring an idle output does not
 /// take pointer ownership away from another display.
 struct ScanoutCursor {
+    /// As the guest drew it, tagged sRGB whatever its colorimetry.
     var shape: (image: CGImage, hot: CGPoint)?
     var position: (x: Int32, y: Int32, moved: Date)?
 
-    func restore(on overlay: CursorOverlay) {
+    func shown(in colorimetry: Proto.Colorimetry) -> (image: CGImage, hot: CGPoint)? {
+        shape.map { (colorimetry.sdr($0.image), $0.hot) }
+    }
+
+    func restore(on overlay: CursorOverlay, in colorimetry: Proto.Colorimetry) {
         if let position { overlay.move(x: position.x, y: position.y, at: position.moved) }
-        overlay.set(image: shape)
+        overlay.set(image: shown(in: colorimetry))
+    }
+}
+
+extension Proto.Colorimetry {
+    private static let pq = CGColorSpace.itur_2100_PQ
+    /// PQ's peak over its reference white, both in nits.
+    private static let pqHeadroom = 10_000.0 / 203
+
+    /// Tags a new surface, from which Core Animation reads what its pixels
+    /// mean. The headroom is what lets them show above SDR white.
+    func tag(_ surface: IOSurfaceRef) {
+        IOSurfaceSetValue(surface, kIOSurfaceColorSpace, self == .bt2020PQ ? Self.pq : CGColorSpace.sRGB)
+        if self == .bt2020PQ { IOSurfaceSetValue(surface, kIOSurfaceContentHeadroom, Self.pqHeadroom as CFNumber) }
+    }
+
+    /// A cursor the guest drew, as the sRGB image a Mac cursor is. Without
+    /// tone mapping PQ's reference white stays white.
+    func sdr(_ image: CGImage) -> CGImage {
+        guard self == .bt2020PQ else { return image }
+        let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+                                bytesPerRow: 0, space: DisplayChannel.colorSpace,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                    | CGBitmapInfo.byteOrder32Little.rawValue)!
+        _ = context.draw(image.copy(colorSpace: CGColorSpace(name: Self.pq)!)!,
+                         in: CGRect(x: 0, y: 0, width: image.width, height: image.height),
+                         by: CGToneMapping.none, options: nil)
+        return context.makeImage()!
+    }
+}
+
+extension CIImage {
+    /// A surface of the ring with SDR white at white. Core Image would
+    /// otherwise tone map PQ, which darkens it.
+    static func sdr(_ surface: IOSurface) -> CIImage {
+        CIImage(ioSurface: surface).applyingFilter("CIToneMapHeadroom",
+                                                   parameters: ["inputSourceHeadroom": 1, "inputTargetHeadroom": 1])
     }
 }
 
 final class DisplayChannel {
-    /// The guest's compositor draws in sRGB. Tagged with it, its frames and
-    /// cursors are matched to each display's profile like any Mac app's;
-    /// untagged, a wide-gamut display shows them oversaturated.
+    /// What the guest's compositor draws in without HDR. Tagged with it, its
+    /// frames and cursors are matched to each display's profile like any Mac
+    /// app's; untagged, a wide-gamut display shows them oversaturated.
     static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
     let name: String
     private let port: mach_port_t
     private let queue = DispatchQueue(label: "underlay.display", qos: .userInteractive)
     private var source: DispatchSourceMachReceive?
-    private var scanouts: [UInt32: (generation: UInt32, surfaces: [IOSurface])] = [:]
+    private struct Ring {
+        var generation: UInt32
+        var surfaces: [IOSurface]
+        var colorimetry: Proto.Colorimetry
+    }
+    private var scanouts: [UInt32: Ring] = [:]
     private var shown: [UInt32: (surface: IOSurface, flush: UInt64)] = [:]
     private var bootStart: UInt64 = 0
     private var sizes: [UInt32: (width: Int, height: Int)] = [:]
@@ -94,7 +140,7 @@ final class DisplayChannel {
         queue.async { [self] in
             guard let tiles, layer(scanout)?.tiles === tiles else { return }
             if let size = sizes[scanout] {
-                tiles.configure(width: size.width, height: size.height)
+                tiles.configure(width: size.width, height: size.height, colorimetry: colorimetry(of: scanout))
                 overlay?.set(scanoutSize: CGSize(width: size.width, height: size.height))
                 if let ring = scanouts[scanout], let frame = shown[scanout]?.surface,
                    let index = ring.surfaces.firstIndex(where: { $0 === frame }) {
@@ -103,8 +149,8 @@ final class DisplayChannel {
                 }
             }
             if let overlay, let cursor = cursors[scanout] {
-                cursor.restore(on: overlay)
-                notifyCursor(scanout, cursor.shape)
+                cursor.restore(on: overlay, in: colorimetry(of: scanout))
+                notifyCursor(scanout, cursor.shown(in: colorimetry(of: scanout)))
             }
         }
     }
@@ -115,6 +161,16 @@ final class DisplayChannel {
             guard let self, let target, self.layer(scanout)?.tiles === target else { return }
             self.onCursor?(scanout, cursor)
         }
+    }
+
+    private func colorimetry(of scanout: UInt32) -> Proto.Colorimetry {
+        scanouts[scanout]?.colorimetry ?? .srgb
+    }
+
+    private func showCursor(_ scanout: UInt32) {
+        let cursor = cursors[scanout]?.shown(in: colorimetry(of: scanout))
+        overlay(scanout)?.set(image: cursor)
+        notifyCursor(scanout, cursor)
     }
 
     private func hideCursor(_ scanout: UInt32) {
@@ -148,7 +204,7 @@ final class DisplayChannel {
         queue.async { [self] in
             let ctx = CIContext()
             for (scanout, frame) in shown {
-                let image = CIImage(ioSurface: frame.surface)
+                let image = CIImage.sdr(frame.surface)
                 guard let cg = ctx.createCGImage(image, from: image.extent) else { continue }
                 write(cg, to: dir.appendingPathComponent("scanout-\(scanout).png"))
             }
@@ -158,7 +214,7 @@ final class DisplayChannel {
                 }
             }
             for (scanout, cursor) in cursors {
-                if let shape = cursor.shape {
+                if let shape = cursor.shown(in: colorimetry(of: scanout)) {
                     write(shape.image, to: dir.appendingPathComponent("cursor-\(scanout).png"))
                 }
             }
@@ -172,7 +228,7 @@ final class DisplayChannel {
             if let scanout = shown.keys.sorted().first {
                 image = layer(scanout)?.tiles.composite()
                 if image == nil, let surface = shown[scanout]?.surface {
-                    let ci = CIImage(ioSurface: surface)
+                    let ci = CIImage.sdr(surface)
                     image = CIContext().createCGImage(ci, from: ci.extent)
                 }
             }
@@ -212,11 +268,12 @@ final class DisplayChannel {
         case Proto.surfaces:
             // body at 24, RING port descriptors of 12 bytes from 28.
             let tail = 28 + 12 * Proto.ring
+            let colorimetry = Proto.Colorimetry(rawValue: u32(buf, tail + 16))
             var surfaces: [IOSurface] = []
             for i in 0..<Proto.ring {
                 let p = u32(buf, 28 + 12 * i)
                 if let s = IOSurfaceLookupFromMachPort(p) {
-                    IOSurfaceSetValue(s, kIOSurfaceColorSpace, CGColorSpace.sRGB)
+                    colorimetry?.tag(s)
                     surfaces.append(unsafeBitCast(s, to: IOSurface.self))
                 }
                 mach_port_deallocate(mach_task_self_, p)
@@ -225,22 +282,23 @@ final class DisplayChannel {
             overlay(scanout)?.set(scanoutSize: CGSize(width: Int(u32(buf, tail + 8)), height: Int(u32(buf, tail + 12))))
             NSLog("display channel: scanout %u is %ux%u (generation %u)", scanout, u32(buf, tail + 8), u32(buf, tail + 12), generation)
             shown[scanout] = nil
-            guard surfaces.count == Proto.ring else {
+            guard surfaces.count == Proto.ring, let colorimetry else {
                 scanouts[scanout] = nil
                 sizes[scanout] = nil
                 layer(scanout)?.tiles.clear()
-                NSLog("display channel: scanout %u: could not look up its surfaces", scanout)
+                NSLog("display channel: scanout %u: could not use its surfaces", scanout)
                 return
             }
-            scanouts[scanout] = (generation, surfaces)
+            scanouts[scanout] = Ring(generation: generation, surfaces: surfaces, colorimetry: colorimetry)
             let size = (width: Int(u32(buf, tail + 8)), height: Int(u32(buf, tail + 12)))
             sizes[scanout] = size
             if let target = layer(scanout) {
                 target.pacer?.newSurfaces()
-                target.tiles.configure(width: size.width, height: size.height)
-                // A new scanout mode can change the Mac cursor scale
-                // without the guest sending a new shape.
-                if let shape = cursors[scanout]?.shape { notifyCursor(scanout, shape) }
+                target.tiles.configure(width: size.width, height: size.height, colorimetry: colorimetry)
+                // A new scanout mode can change the Mac cursor scale, and a
+                // new colorimetry its colors, without the guest sending a
+                // new shape.
+                if cursors[scanout]?.shape != nil { showCursor(scanout) }
             }
         case Proto.frame:
             let scanout = u32(buf, 24), generation = u32(buf, 28), index = u32(buf, 32)
@@ -288,8 +346,7 @@ final class DisplayChannel {
                 cursor = (image, hot)
             }
             cursors[scanout, default: ScanoutCursor()].shape = cursor
-            overlay(scanout)?.set(image: cursor)
-            notifyCursor(scanout, cursor)
+            showCursor(scanout)
         case Proto.cursorMove:
             let scanout = u32(buf, 24)
             let x = buf.loadUnaligned(fromByteOffset: 28, as: Int32.self), y = buf.loadUnaligned(fromByteOffset: 32, as: Int32.self)

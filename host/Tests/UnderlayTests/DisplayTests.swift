@@ -3,9 +3,9 @@ import Testing
 @testable import Underlay
 
 @Test func scaledExternalDisplay() {
-    let source = ScreenMode(width: 6400, height: 3600, hz: 60, widthMM: 940, heightMM: 530)
+    let source = ScreenMode(width: 6400, height: 3600, hz: 60, widthMM: 940, heightMM: 530, hdr: true)
     let panel = CGSize(width: 3840, height: 2160)
-    #expect(source.capped(to: panel).arg == "3840x2160@60/940x530")
+    #expect(source.capped(to: panel).arg == "3840x2160@60/940x530,hdr")
     #expect(source.capped(to: .zero) == source)
     #expect(source.capped(to: CGSize(width: 7680, height: 4320)) == source)
     let portrait = ScreenMode(width: 3600, height: 6400, hz: 120, widthMM: 530, heightMM: 940)
@@ -116,7 +116,7 @@ import Testing
 @Test @MainActor func scaledExternalCursorMatchesScanoutAndLetterboxing() throws {
     let view = testScreenView()
     view.frame.size = CGSize(width: 3200, height: 1800)
-    view.tiles.configure(width: 3840, height: 2160)
+    view.tiles.configure(width: 3840, height: 2160, colorimetry: .srgb)
     let image = try #require(CGContext(data: nil, width: 48, height: 36, bitsPerComponent: 8,
                                        bytesPerRow: 192, space: CGColorSpaceCreateDeviceRGB(),
                                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage())

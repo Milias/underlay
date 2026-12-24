@@ -2,7 +2,7 @@
 import Foundation
 
 enum Proto {
-    static let version: UInt32 = 10
+    static let version: UInt32 = 11
     /// underlayd's exit status when the guest reset itself (underlay-proto).
     static let resetExitCode: Int32 = 100
     static let diskInUseExitCode: Int32 = 101
@@ -21,6 +21,8 @@ enum Proto {
     static let cursor: Int32 = 0x5504
     static let cursorMove: Int32 = 0x5505
     static let cursorMax = 64
+    /// underlay-proto's Colorimetry.
+    enum Colorimetry: UInt32 { case srgb = 0, bt2020PQ = 1 }
 
     struct Event {
         var type: UInt16
@@ -163,6 +165,7 @@ enum Proto {
         var refreshHz: UInt32
         var widthMM: UInt16
         var heightMM: UInt16
+        var hdr: Bool
         var edid: Data?
     }
 
@@ -172,6 +175,7 @@ enum Proto {
             for v in [d.scanout, d.enabled ? 1 : 0, d.width, d.height, d.refreshHz] { p.append(le: v) }
             p.append(le: d.widthMM)
             p.append(le: d.heightMM)
+            p.append(le: UInt32(d.hdr ? 1 : 0))
             p.append(d.edid ?? Data(count: Edid.baseLength))
         }
         return frame(.displays, p)
