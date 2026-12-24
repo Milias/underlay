@@ -241,6 +241,7 @@ unsafe extern "C" {
     ) -> i32;
     pub fn krun_set_console_output(ctx: u32, path: *const c_char) -> i32;
     pub fn krun_get_shutdown_eventfd(ctx: u32) -> i32;
+    pub fn krun_get_stop_eventfd(ctx: u32) -> i32;
     pub fn krun_start_enter(ctx: u32) -> i32;
 }
 

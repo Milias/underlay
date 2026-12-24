@@ -19,6 +19,7 @@ mod lan;
 mod pacing;
 mod shaders;
 mod shares;
+mod terminate;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
@@ -572,6 +573,7 @@ fn main() -> Result<()> {
     let shutdown = k("krun_get_shutdown_eventfd", unsafe {
         krun::krun_get_shutdown_eventfd(ctx)
     })?;
+    terminate::stops_vm(k("krun_get_stop_eventfd", unsafe { krun::krun_get_stop_eventfd(ctx) })?)?;
     if let Some(control) = control {
         agent.set_app(control.writer()?);
         shaders::report(agent);

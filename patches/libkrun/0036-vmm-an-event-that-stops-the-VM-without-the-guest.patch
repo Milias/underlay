@@ -1,0 +1,163 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: underlay <underlay@localhost>
+Date: Thu, 24 Dec 2026 21:46:08 +0100
+Subject: [PATCH] vmm: an event that stops the VM without the guest
+
+A process that has to end while the guest runs had only _exit, which
+leaves the VM and the guest's memory to macOS. krun_get_stop_eventfd
+returns an event that stops the VM through Vmm::stop, which destroys it
+first.
+---
+ include/libkrun.h      | 14 ++++++++++++++
+ src/libkrun/src/lib.rs | 23 ++++++++++++++++++-----
+ src/vmm/src/builder.rs |  2 ++
+ src/vmm/src/lib.rs     |  9 ++++++++-
+ 4 files changed, 42 insertions(+), 6 deletions(-)
+
+diff --git a/include/libkrun.h b/include/libkrun.h
+index 388ab04..671160a 100644
+--- a/include/libkrun.h
++++ b/include/libkrun.h
+@@ -1008,6 +1008,20 @@ int32_t krun_add_vsock(uint32_t ctx_id, uint32_t tsi_features);
+  */
+ int32_t krun_get_shutdown_eventfd(uint32_t ctx_id);
+ 
++/**
++ * Returns the eventfd file descriptor to stop the microVM at once, without the guest's cooperation.
++ * The process exits with status 1 after the VM is destroyed. This must be called before starting
++ * the microVM with "krun_start_enter". Only available on macOS/aarch64.
++ *
++ * Arguments:
++ *  "ctx_id"    - the configuration context ID.
++ *
++ * Returns:
++ *  A new eventfd file descriptor owned by the caller, which must be closed, or a negative error
++ *  number on failure.
++ */
++int32_t krun_get_stop_eventfd(uint32_t ctx_id);
++
+ /**
+  * Configures the console device to ignore stdin and write the output to "c_filepath".
+  *
+diff --git a/src/libkrun/src/lib.rs b/src/libkrun/src/lib.rs
+index 6671793..007e4ce 100644
+--- a/src/libkrun/src/lib.rs
++++ b/src/libkrun/src/lib.rs
+@@ -186,6 +186,7 @@ struct ContextConfig {
+     tee_config_file: Option<PathBuf>,
+     unix_ipc_port_map: Option<HashMap<u32, (PathBuf, bool)>>,
+     shutdown_efd: Option<EventFd>,
++    stop_efd: Option<EventFd>,
+     gpu_virgl_flags: Option<u32>,
+     gpu_shm_size: Option<usize>,
+     render_server_fd: Option<RawFd>,
+@@ -1980,14 +1981,13 @@ fn duplicate_eventfd(efd: &EventFd) -> Result<RawFd, i32> {
+     }
+ }
+ 
+-#[no_mangle]
+ #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+-pub extern "C" fn krun_get_shutdown_eventfd(ctx_id: u32) -> i32 {
++fn context_eventfd(ctx_id: u32, field: fn(&mut ContextConfig) -> &mut Option<EventFd>) -> i32 {
+     match CTX_MAP.lock().unwrap().entry(ctx_id) {
+         Entry::Occupied(mut ctx_cfg) => {
+-            let cfg = ctx_cfg.get_mut();
++            let slot = field(ctx_cfg.get_mut());
+ 
+-            if let Some(efd) = cfg.shutdown_efd.as_ref() {
++            if let Some(efd) = slot.as_ref() {
+                 return match duplicate_eventfd(efd) {
+                     Ok(fd) => fd,
+                     Err(err) => err,
+@@ -2002,13 +2002,25 @@ pub extern "C" fn krun_get_shutdown_eventfd(ctx_id: u32) -> i32 {
+                 Ok(fd) => fd,
+                 Err(err) => return err,
+             };
+-            cfg.shutdown_efd = Some(efd);
++            *slot = Some(efd);
+             fd
+         }
+         Entry::Vacant(_) => -libc::ENOENT,
+     }
+ }
+ 
++#[no_mangle]
++#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
++pub extern "C" fn krun_get_shutdown_eventfd(ctx_id: u32) -> i32 {
++    context_eventfd(ctx_id, |cfg| &mut cfg.shutdown_efd)
++}
++
++#[no_mangle]
++#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
++pub extern "C" fn krun_get_stop_eventfd(ctx_id: u32) -> i32 {
++    context_eventfd(ctx_id, |cfg| &mut cfg.stop_efd)
++}
++
+ #[allow(clippy::missing_safety_doc)]
+ #[no_mangle]
+ pub unsafe extern "C" fn krun_set_console_output(ctx_id: u32, c_filepath: *const c_char) -> i32 {
+@@ -3176,6 +3188,7 @@ pub extern "C" fn krun_start_enter(ctx_id: u32) -> i32 {
+         &ctx_cfg.vmr,
+         &mut event_manager,
+         ctx_cfg.shutdown_efd,
++        ctx_cfg.stop_efd,
+         sender,
+     ) {
+         Ok(vmm) => vmm,
+diff --git a/src/vmm/src/builder.rs b/src/vmm/src/builder.rs
+index c9196b7..8192996 100644
+--- a/src/vmm/src/builder.rs
++++ b/src/vmm/src/builder.rs
+@@ -577,6 +577,7 @@ pub fn build_microvm(
+     vm_resources: &super::resources::VmResources,
+     event_manager: &mut EventManager,
+     _shutdown_efd: Option<EventFd>,
++    stop_evt: Option<EventFd>,
+     _sender: Sender<WorkerMessage>,
+ ) -> std::result::Result<Arc<Mutex<Vmm>>, StartMicrovmError> {
+     let payload = choose_payload(vm_resources)?;
+@@ -981,6 +982,7 @@ pub fn build_microvm(
+         kernel_cmdline,
+         vcpus_handles: Vec::new(),
+         exit_evt,
++        stop_evt,
+         #[cfg(target_arch = "x86_64")]
+         reset_evt,
+         reset_exit_code: vm_resources.reset_exit_code,
+diff --git a/src/vmm/src/lib.rs b/src/vmm/src/lib.rs
+index 12406a7..2f4174c 100644
+--- a/src/vmm/src/lib.rs
++++ b/src/vmm/src/lib.rs
+@@ -207,6 +207,7 @@ pub struct Vmm {
+ 
+     vcpus_handles: Vec<VcpuHandle>,
+     exit_evt: EventFd,
++    stop_evt: Option<EventFd>,
+     #[cfg(target_arch = "x86_64")]
+     reset_evt: EventFd,
+     reset_exit_code: Option<u8>,
+@@ -477,7 +478,10 @@ impl Subscriber for Vmm {
+             return;
+         }
+ 
+-        if source == self.exit_evt.as_raw_fd() && event_set == EventSet::IN {
++        if self.stop_evt.as_ref().is_some_and(|evt| source == evt.as_raw_fd()) {
++            warn!("Stopping without waiting for the guest.");
++            self.stop(i32::from(FC_EXIT_CODE_GENERIC_ERROR));
++        } else if source == self.exit_evt.as_raw_fd() && event_set == EventSet::IN {
+             let _ = self.exit_evt.read();
+             // Query each vcpu for the exit_code.
+             let vcpu_exit_code = self
+@@ -503,6 +507,9 @@ impl Subscriber for Vmm {
+             EventSet::IN,
+             self.exit_evt.as_raw_fd() as u64,
+         )];
++        if let Some(stop_evt) = &self.stop_evt {
++            list.push(EpollEvent::new(EventSet::IN, stop_evt.as_raw_fd() as u64));
++        }
+         #[cfg(target_arch = "x86_64")]
+         list.push(EpollEvent::new(
+             EventSet::IN,
+-- 
+2.56.1
+

@@ -4,6 +4,7 @@ use crate::agent::Agent;
 use crate::display::Displays;
 use crate::input::Inputs;
 use crate::pacing::Presents;
+use crate::terminate;
 use anyhow::{Context, Result, bail};
 use std::io::{Read, Write};
 use std::os::fd::RawFd;
@@ -65,8 +66,8 @@ impl Control {
     /// Serves the socket on a thread of its own until the app goes away.
     /// Input goes to `inputs`; a stop request, or the app closing the
     /// socket, powers the guest off: through its agent if it has one, else
-    /// by pressing its power button (writing to `shutdown`). The process
-    /// exits if the guest has not within `STOP_GRACE`.
+    /// by pressing its power button (writing to `shutdown`). If the guest
+    /// has not within `STOP_GRACE`, the VM is stopped as SIGTERM does it.
     pub fn serve(
         mut self,
         inputs: &'static Inputs,
@@ -87,8 +88,8 @@ impl Control {
                 // The app may already be gone. A stuck VM must still
                 // release its disk at the end of the original grace period.
                 std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-                log::error!("control: the guest did not power off; exiting");
-                std::process::exit(1);
+                log::error!("control: the guest did not power off; stopping its VM");
+                terminate::now();
             })
             .expect("spawning the control thread");
     }

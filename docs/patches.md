@@ -85,6 +85,7 @@ guest, then repeats after block replacement.
 | `0029` GPU test build | Removes the obsolete `DisplayBackendConfig` import so the VMM tests compile with the same GPU features as Underlay. Runtime behaviour is unchanged. |
 | `0033` vCPU priority | Each vCPU thread runs at `QOS_CLASS_USER_INTERACTIVE` and not at the default class, so macOS schedules the guest ahead of background work and on performance cores. |
 | `0034` VM teardown | Before exiting, the VMM stops its vCPUs, unmaps guest memory and destroys the VM, so macOS has no guest memory to keep once the process is gone. |
+| `0036` Stop event | Adds `krun_get_stop_eventfd`. Writing to it stops the VM without the guest's cooperation, through the teardown of `0034`; `underlayd` does so on SIGTERM. |
 
 ### Renderer flags
 
