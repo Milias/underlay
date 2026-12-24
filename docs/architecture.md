@@ -339,8 +339,9 @@ is in front. When the app loses focus, macOS regains the pointer at the
 position of the guest's cursor. The hidden cursor waits on the display the
 guest's pointer is on, whose Space ⌃⌥⌘← and ⌃⌥⌘→ switch, and a display
 that shows a Space of macOS's gives macOS the pointer until the guest is on
-every display again. A warp of the hidden cursor is left out of the next
-mouse event's motion, and a move that the view hears twice is sent once.
+every display again. A warp of the hidden cursor is left out of the motion
+of the mouse event macOS reports it in, and a move that the view hears twice
+is sent once.
 
 ## Sound
 

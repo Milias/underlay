@@ -481,31 +481,17 @@ final class PointerCapture {
         warp(to: point)
     }
 
-    private var unreportedWarp = CGVector.zero
-    private var warpedAt: TimeInterval = 0
+    private var unreportedWarps = UnreportedWarps()
     private var lastMoveAt: TimeInterval = 0
 
     /// Associating again after the warp spares the quarter second macOS
     /// otherwise ignores the mouse for.
     private func warp(to point: CGPoint) {
         if let cursor = CGEvent(source: nil)?.location {
-            unreportedWarp.dx += point.x - cursor.x
-            unreportedWarp.dy += point.y - cursor.y
-            warpedAt = ProcessInfo.processInfo.systemUptime
+            unreportedWarps.add(CGVector(dx: point.x - cursor.x, dy: point.y - cursor.y))
         }
         CGWarpMouseCursorPosition(point)
         CGAssociateMouseAndMouseCursorPosition(0)
-    }
-
-    /// macOS reports a warp again in the delta of the first mouse event after
-    /// it: Linux would take it as motion. Events queued before the warp pass
-    /// as they are.
-    private func motionWithoutWarp(_ e: NSEvent) -> CGVector {
-        let motion = CGVector(dx: e.deltaX, dy: e.deltaY)
-        guard unreportedWarp != .zero, e.timestamp > warpedAt else { return motion }
-        let rest = CGVector(dx: motion.dx - unreportedWarp.dx, dy: motion.dy - unreportedWarp.dy)
-        unreportedWarp = .zero
-        return hypot(rest.dx, rest.dy) < hypot(motion.dx, motion.dy) ? rest : motion
     }
 
     /// A screen's view hears every mouse move twice, from its tracking area
@@ -519,7 +505,7 @@ final class PointerCapture {
     func end(at point: CGPoint?) {
         guard on else { return }
         on = false
-        unreportedWarp = .zero
+        unreportedWarps = UnreportedWarps()
         // Return the system cursor before waiting for a raw input lock
         // or writing any release events to an unresponsive guest.
         if let point { CGWarpMouseCursorPosition(point) }
@@ -531,7 +517,7 @@ final class PointerCapture {
     }
 
     func moved(_ e: NSEvent) -> CGVector {
-        let motion = motionWithoutWarp(e)
+        let motion = unreportedWarps.removed(from: CGVector(dx: e.deltaX, dy: e.deltaY))
         moved(dx: motion.dx, dy: motion.dy)
         return motion
     }
